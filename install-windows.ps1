@@ -222,23 +222,51 @@ try {
 $adminNames = @(Get-LocalGroupMember -Group "Administrators" -ErrorAction SilentlyContinue | ForEach-Object { ($_.Name -split '\\')[-1] })
 $currentUserIsAdmin = ($adminNames -contains $interactiveUser)
 
-Write-Host "  How will this AVA PC be used?"
-Write-Host ""
-Write-Host "  [1] Dedicated AVA PC Account (Recommended)"
-Write-Host "      Creates a clean, standard-user account named 'avauser' just for Illumina."
-Write-Host "      This keeps the desktop uncluttered, prevents accidental system changes,"
-Write-Host "      and provides the safest environment for Sabbath services."
-Write-Host ""
-Write-Host "  [2] Run Illumina using $interactiveUser"
-Write-Host "      Uses your current Windows account ($interactiveUser)."
-Write-Host "      Choose this for personal laptops or if you are just testing Illumina."
-
-if (-not $currentUserIsAdmin) {
-    Write-Host ""
-    Write-Host "  (Note: Your current account is already a Standard user, which is perfectly safe for Option 2!)" -ForegroundColor Cyan
+$runtimeUserFile = "$MachineDir\runtime-user"
+$previousRuntimeUser = ""
+if (Test-Path $runtimeUserFile) {
+    $previousRuntimeUser = (Get-Content $runtimeUserFile -Raw).Trim()
+} elseif (Test-Path "C:\Users\avauser\AppData\Roaming\Microsoft\Windows\Start Menu\Programs\Startup\Illumina Backend AutoStart.lnk") {
+    $previousRuntimeUser = "avauser"
+} elseif (Test-Path "$env:APPDATA\Microsoft\Windows\Start Menu\Programs\Startup\Illumina Backend AutoStart.lnk") {
+    $previousRuntimeUser = $interactiveUser
 }
-$mode = Read-Host "`n  Select setup type (press ENTER for 1)"
-$useAvaUser = ($mode -ne '2')
+
+$updateExistingSetup = $false
+if ((Test-Path "$InstallDir\Illumina.exe") -and $previousRuntimeUser) {
+    Write-Host "  An existing Illumina installation was detected (runtime account: $previousRuntimeUser)." -ForegroundColor Cyan
+    Write-Host ""
+    Write-Host "  [1] Update / repair this installation (keep its account and sign-in behavior)"
+    Write-Host "  [2] Change the installation type"
+    $repairMode = Read-Host "`n  Select setup action (press ENTER for 1)"
+    $updateExistingSetup = ($repairMode -ne '2')
+}
+
+if ($updateExistingSetup) {
+    $useAvaUser = ($previousRuntimeUser -eq 'avauser')
+    Log "Updating the existing installation; runtime account '$previousRuntimeUser' and sign-in behavior are preserved."
+} else {
+    Write-Host "  How will this computer be used?"
+    Write-Host ""
+    Write-Host "  [1] Church AVA PC - dedicated account (Recommended for permanent installations)"
+    Write-Host "      Creates the standard Windows account 'avauser', signs it in automatically"
+    Write-Host "      after restart, and opens Illumina Portal automatically at sign-in."
+    Write-Host ""
+    Write-Host "  [2] Try or test Illumina - use $interactiveUser"
+    Write-Host "      Uses your current Windows account. No new account is created, and"
+    Write-Host "      automatic sign-in stays off unless you explicitly enable it."
+    Write-Host ""
+    Write-Host "  This choice concerns the Windows sign-in account. Illumina itself has no login."
+
+    if (-not $currentUserIsAdmin) {
+        Write-Host ""
+        Write-Host "  (Your current account is already a Standard user, which is suitable for Option 2.)" -ForegroundColor Cyan
+    }
+    do {
+        $mode = Read-Host "`n  Type 1 or 2, then press ENTER (there is no default)"
+    } while ($mode -notmatch '^[12]$')
+    $useAvaUser = ($mode -eq '1')
+}
 
 $Winlogon = "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon"
 $wl       = Get-ItemProperty $Winlogon -ErrorAction SilentlyContinue
@@ -293,29 +321,37 @@ if ($useAvaUser) {
     Log "Auto sign-in configured for avauser - it activates at the next restart."
 }
 else {
-    $HumanUser = $interactiveUser
-    if ($currentUserIsAdmin) {
-        Write-Host ""
-        Write-Host "  NOTICE: continuing with an ADMINISTRATOR account ('$HumanUser')." -ForegroundColor Yellow
-        Write-Host "  Anyone using this PC can delete or modify Illumina, change firewall rules,"
-        Write-Host "  and install software without a password prompt. Supported for testing and"
-        Write-Host "  special cases; not recommended for a church deployment."
-    }
-    Write-Host ""
-    Write-Host "  Auto sign-in lets the PC boot straight into Illumina without having to login."
-    Write-Host "  Choose No if this is your own laptop or to disable Auto sign-in."
-    if ($autoOnNow) { Write-Host "  (Auto sign-in is currently enabled for '$autoUserNow'.)" }
-    $want = Read-Host "  Enable auto sign-in for $HumanUser on this PC? [y/N] (ENTER = No)"
-    if ($want -match '^[yY]') {
-        $PlainPass = Read-NewPassword "  Windows password for $HumanUser, stored for auto sign-in (must be exact)"
-        Set-AutoLogin $HumanUser $PlainPass
-        $autoLoginOn = $true
-        Log "Auto sign-in enabled for $HumanUser - it activates at the next restart."
+    if ($updateExistingSetup) {
+        $HumanUser = $previousRuntimeUser
+        $autoLoginOn = ($autoOnNow -and ($autoUserNow -eq $HumanUser))
+        if (-not $autoLoginOn) { Clear-AutoLogin }
+        Log "Existing sign-in behavior for $HumanUser is unchanged."
     } else {
-        Clear-AutoLogin
-        Log "Auto sign-in left OFF (and any previous configuration cleared) - the PC keeps its normal logon screen."
+        $HumanUser = $interactiveUser
+        if ($currentUserIsAdmin) {
+            Write-Host ""
+            Write-Host "  NOTICE: continuing with an ADMINISTRATOR account ('$HumanUser')." -ForegroundColor Yellow
+            Write-Host "  Anyone using this PC can delete or modify Illumina, change firewall rules,"
+            Write-Host "  and install software without a password prompt. Supported for testing and"
+            Write-Host "  special cases; not recommended for a church deployment."
+        }
+        Write-Host ""
+        Write-Host "  Auto sign-in lets the PC boot straight into Illumina without having to login."
+        Write-Host "  Choose No if this is your own laptop or to disable Auto sign-in."
+        if ($autoOnNow) { Write-Host "  (Auto sign-in is currently enabled for '$autoUserNow'.)" }
+        $want = Read-Host "  Enable auto sign-in for $HumanUser on this PC? [y/N] (ENTER = No)"
+        if ($want -match '^[yY]') {
+            $PlainPass = Read-NewPassword "  Windows password for $HumanUser, stored for auto sign-in (must be exact)"
+            Set-AutoLogin $HumanUser $PlainPass
+            $autoLoginOn = $true
+            Log "Auto sign-in enabled for $HumanUser - it activates at the next restart."
+        } else {
+            Clear-AutoLogin
+            Log "Auto sign-in left OFF (and any previous configuration cleared) - the PC keeps its normal logon screen."
+        }
     }
 }
+Set-Content $runtimeUserFile $HumanUser
 
 # The app runs as $HumanUser and reads the GitHub token for in-app update
 # checks - grant that account read access (the token was locked to
@@ -441,36 +477,42 @@ if (Test-Path $BroadcastChromePath) { Log "Broadcast browser ready at $Broadcast
 # ---------------- [7/9] Survey + certificate + machine config ---------------
 Log "[7/9] Site survey, HTTPS certificate, and machine settings..."
 Write-Host ""
-Write-Host "  Every church is wired differently, so we ask a few quick questions."
-Write-Host "  ENTER accepts the suggested default for each, and everything here can"
-Write-Host "  be changed later in Menu->Settings. Streaming, smart plugs and LED"
-Write-Host "  brightness are not asked here - they are usually not wired up yet on"
-Write-Host "  install day, and Settings switches them on whenever you are ready."
-$rightWall = Read-Host "  [1/4] Do you have a RIGHT Display (in addition to the Left Display)? [y/N] (ENTER = No)"
-$sync      = Read-Host "  [2/4] Retrieve Prayer/Announcement slides from Google Drive? [y/N] (ENTER = No)"
-$rightWallOn = ($rightWall -match '^[yY]')
-$syncOn      = ($sync -match '^[yY]')
-# The folder IDs belong to question 2 - ask them immediately while the
-# operator still has the Drive browser tab open, not three questions later.
-$prayerId = ""; $annId = ""
-if ($syncOn) {
-    $prayerId = Read-Host "       Prayer slides folder ID (Google Drive)"
-    $annId    = Read-Host "       Announcements slides folder ID (Google Drive)"
-    if (-not $prayerId -or -not $annId) {
-        $syncOn = $false
-        Log "A folder ID was left empty, so Drive sync stays OFF on this machine."
-    }
-}
-
-# Display languages. On a re-install the machine's existing choices become
-# the defaults (ENTER keeps them); fresh installs default to English primary
-# + Simplified Chinese secondary. Values are the app's LanguageCode enum
-# names - they land in AppSettingsOverrides.json's Localization section.
 $LangCodes = @("", "English", "ChineseSimplified", "ChineseTraditional", "Indonesian", "Malay")
 $LangNames = @("", "English", "Simplified Chinese", "Traditional Chinese", "Bahasa Indonesia", "Bahasa Melayu")
 $overridesPath = "$InstallDir\AppData\AppSettingsOverrides.json"
-$existingLoc = $null
-if (Test-Path $overridesPath) { try { $existingLoc = (Get-Content $overridesPath -Raw | ConvertFrom-Json).Localization } catch { } }
+$existingOverrides = $null
+if (Test-Path $overridesPath) { try { $existingOverrides = Get-Content $overridesPath -Raw | ConvertFrom-Json } catch { } }
+$existingLoc = $existingOverrides.Localization
+
+if ($updateExistingSetup) {
+    Log "Keeping the existing display, Drive sync, and language settings."
+    $rightWallOn = ($existingOverrides.Kiosk.RightWallEnabled -eq $true)
+    $prayerId = [string]$existingOverrides.SlideLibrary.GoogleDrive.PrayerFolderId
+    $annId = [string]$existingOverrides.SlideLibrary.GoogleDrive.AnnouncementsFolderId
+    $syncOn = (-not [string]::IsNullOrWhiteSpace($prayerId) -and -not [string]::IsNullOrWhiteSpace($annId))
+} else {
+    Write-Host "  Every church is wired differently, so we ask a few quick questions."
+    Write-Host "  ENTER accepts the suggested default for each, and everything here can"
+    Write-Host "  be changed later in Menu->Settings. Streaming, smart plugs and LED"
+    Write-Host "  brightness are not asked here - they are usually not wired up yet on"
+    Write-Host "  install day, and Settings switches them on whenever you are ready."
+    $rightWall = Read-Host "  [1/4] Do you have a RIGHT Display (in addition to the Left Display)? [y/N] (ENTER = No)"
+    $sync      = Read-Host "  [2/4] Retrieve Prayer/Announcement slides from Google Drive? [y/N] (ENTER = No)"
+    $rightWallOn = ($rightWall -match '^[yY]')
+    $syncOn      = ($sync -match '^[yY]')
+    $prayerId = ""; $annId = ""
+    if ($syncOn) {
+        $prayerId = Read-Host "       Prayer slides folder ID (Google Drive)"
+        $annId    = Read-Host "       Announcements slides folder ID (Google Drive)"
+        if (-not $prayerId -or -not $annId) {
+            $syncOn = $false
+            Log "A folder ID was left empty, so Drive sync stays OFF on this machine."
+        }
+    }
+}
+
+# Existing choices become the defaults for a changed installation; a repair
+# skips the questionnaire entirely and retains the resolved values.
 $primaryDefault = 1; $secondaryDefault = 2
 if ($existingLoc -and $existingLoc.PrimaryLanguage) {
     $idx = [Array]::IndexOf($LangCodes, [string]$existingLoc.PrimaryLanguage)
@@ -490,11 +532,15 @@ function Read-Language([string]$role, [int]$default) {
     if ($sel -notmatch '^[1-5]$') { $sel = "$default" }
     return [int]$sel
 }
-$primaryIdx = Read-Language "3/4 - PRIMARY" $primaryDefault
-$secondaryIdx = Read-Language "4/4 - SECONDARY" $secondaryDefault
-while ($secondaryIdx -eq $primaryIdx) {
-    Write-Host "  Secondary cannot be the same as primary ($($LangNames[$primaryIdx])) - please pick a different one." -ForegroundColor Yellow
+$primaryIdx = $primaryDefault
+$secondaryIdx = $secondaryDefault
+if (-not $updateExistingSetup) {
+    $primaryIdx = Read-Language "3/4 - PRIMARY" $primaryDefault
     $secondaryIdx = Read-Language "4/4 - SECONDARY" $secondaryDefault
+    while ($secondaryIdx -eq $primaryIdx) {
+        Write-Host "  Secondary cannot be the same as primary ($($LangNames[$primaryIdx])) - please pick a different one." -ForegroundColor Yellow
+        $secondaryIdx = Read-Language "4/4 - SECONDARY" $secondaryDefault
+    }
 }
 $primaryLang   = $LangCodes[$primaryIdx]
 $secondaryLang = $LangCodes[$secondaryIdx]
@@ -698,6 +744,15 @@ $autoStart.TargetPath = $PsExe
 $autoStart.Arguments  = "-ExecutionPolicy Bypass -WindowStyle Hidden -File `"$InstallDir\start-backend.ps1`" -Silent"
 $autoStart.Save()
 
+if ($useAvaUser) {
+    $portalAutoStart = $Wsh.CreateShortcut("$UserStartup\Illumina Portal AutoStart.lnk")
+    $portalAutoStart.TargetPath = $ChromeExe
+    $portalAutoStart.Arguments = "--app=$PortalUrl"
+    $portalAutoStart.IconLocation = "$InstallDir\wwwroot\favicon.ico"
+    $portalAutoStart.Save()
+    Log "The dedicated AVA account will open Illumina Portal automatically at every sign-in."
+}
+
 Log "Shortcuts placed for $HumanUser - 'Illumina Portal' (everyday) and 'Restart Illumina (only if frozen)' (recovery)."
 
 # ---------------- [9/9] Network, power, summary -----------------------------
@@ -714,6 +769,31 @@ powercfg /change standby-timeout-ac 0 | Out-Null
 powercfg /change monitor-timeout-ac 0 | Out-Null
 Log "Firewall welcomes Illumina (congregation phones and tablets can reach this PC); sleep is disabled."
 
+$portalOpened = $false
+if (-not $useAvaUser) {
+    Log "Starting Illumina for $HumanUser and checking the portal..."
+    # Explorer launches the shortcut at the signed-in user's normal privilege
+    # level; invoking the backend directly from this elevated installer would
+    # incorrectly run Illumina as administrator.
+    Start-Process explorer.exe -ArgumentList "`"$UserStartup\Illumina Backend AutoStart.lnk`""
+    for ($attempt = 0; $attempt -lt 40; $attempt++) {
+        try {
+            $response = Invoke-WebRequest -Uri $PortalUrl -UseBasicParsing -TimeoutSec 2
+            if ($response.StatusCode -ge 200 -and $response.StatusCode -lt 400) {
+                $portalOpened = $true
+                break
+            }
+        } catch { }
+        Start-Sleep -Seconds 1
+    }
+    if ($portalOpened) {
+        Start-Process explorer.exe -ArgumentList "`"$UserDesktop\Illumina Portal.lnk`""
+        Log "Launch check passed - Illumina Portal is open at $PortalUrl."
+    } else {
+        Write-Warning "  Illumina did not answer at $PortalUrl. Open 'Illumina Portal' after checking AppData/logs."
+    }
+}
+
 Write-Host ""
 Write-Host "==================================================" -ForegroundColor Cyan
 Write-Host "   Setup complete - Illumina $($Release.tag_name) is ready!" -ForegroundColor Green
@@ -729,18 +809,24 @@ Write-Host "   - Device Setup   : Tapo smart plugs (power schedules), Novastar b
 Write-Host "   - Appearance     : languages, hymn layouts, display fonts, themes" -ForegroundColor Gray
 Write-Host "   - Check for Updates : one-tap software and hymn/Bible library updates" -ForegroundColor Gray
 Write-Host ""
-Write-Host "  Congratulations! You are all set! Here is how to start your first session:" -ForegroundColor Yellow
+if ($useAvaUser) {
+    Write-Host "  Next: restart this PC. Windows will sign into AVA PC and open" -ForegroundColor Yellow
+    Write-Host "  Illumina Portal automatically. Your $interactiveUser account remains" -ForegroundColor White
+    Write-Host "  available for maintenance; Illumina itself has no separate login." -ForegroundColor White
+} else {
+    Write-Host "  Illumina is running in your current account and the portal $(if ($portalOpened) { 'is now open' } else { 'can be opened from the desktop' })." -ForegroundColor Yellow
+    Write-Host "  Next time, double-click 'Illumina Portal'. No separate login is needed." -ForegroundColor White
+}
 Write-Host ""
-Write-Host "   1. RESTART this PC (or double-click 'Restart Illumina (only if frozen)'" -ForegroundColor White
-Write-Host "      on the desktop). This starts the engine in the background." -ForegroundColor White
-Write-Host ""
-Write-Host "   2. Double-click the 'Illumina Portal' shortcut on the desktop." -ForegroundColor White
-Write-Host "      The control panel will open, and your displays will wake up!" -ForegroundColor White
-Write-Host ""
-Write-Host "  From now on, the backend starts automatically every time the PC" -ForegroundColor Cyan
-Write-Host "  boots. You only ever need to click the 'Illumina Portal' icon." -ForegroundColor Cyan
-Write-Host ""
-if ($autoLoginOn) {
-    $ans = Read-Host "  Would you like to restart now to finish setup? [y/N] (ENTER = No)"
-    if ($ans -match '^[yY]') { Restart-Computer }
+Add-Type -AssemblyName System.Windows.Forms
+$completionText = if ($useAvaUser) {
+    "Illumina is installed.`n`nRestart this PC to sign into AVA PC and open Illumina Portal automatically.`n`nYour $interactiveUser account remains available for maintenance. Illumina itself has no separate login."
+} else {
+    "Illumina is installed and running.`n`n$(if ($portalOpened) { 'Illumina Portal is now open.' } else { 'Open Illumina Portal from the desktop shortcut.' })`n`nIllumina itself has no separate login."
+}
+[System.Windows.Forms.MessageBox]::Show($completionText, "Illumina setup complete", [System.Windows.Forms.MessageBoxButtons]::OK, [System.Windows.Forms.MessageBoxIcon]::Information) | Out-Null
+
+if ($useAvaUser) {
+    $ans = Read-Host "  Restart now and open Illumina? [Y/n] (ENTER = Yes)"
+    if ($ans -notmatch '^[nN]') { Restart-Computer }
 }

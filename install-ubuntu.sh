@@ -206,18 +206,48 @@ echo "  Previous session paused - your open browser tabs and files are untouched
 # ----------------------------- [6/9] AVA PC ACCOUNT & SIGN-IN ---------------
 echo -e "\n==> [5/9] Choosing the AVA PC account and sign-in behavior..."
 echo ""
-echo "  How will this AVA PC be used?"
-echo ""
-echo "  [1] Dedicated AVA PC Account (Recommended)"
-echo "      Creates a clean, standard-user account named 'avauser' just for Illumina."
-echo "      This keeps the desktop uncluttered, prevents accidental system changes,"
-echo "      and provides the safest environment for Sabbath services."
-echo ""
-echo "  [2] Run Illumina using $INTERACTIVE_USER"
-echo "      Uses your current Linux account ($INTERACTIVE_USER)."
-echo "      Choose this for personal laptops or if you are just testing Illumina."
-read -p "  Select setup type (press ENTER for 1): " MODE
-USE_AVA_USER=true; [ "$MODE" = "2" ] && USE_AVA_USER=false
+RUNTIME_USER_FILE="$MACHINE_DIR/runtime-user"
+PREVIOUS_RUNTIME_USER=""
+if [ -f "$RUNTIME_USER_FILE" ]; then
+    PREVIOUS_RUNTIME_USER=$(cat "$RUNTIME_USER_FILE")
+elif [ -f /home/avauser/.config/autostart/illumina-backend.desktop ]; then
+    PREVIOUS_RUNTIME_USER="avauser"
+elif [ -f "/home/$INTERACTIVE_USER/.config/autostart/illumina-backend.desktop" ]; then
+    PREVIOUS_RUNTIME_USER="$INTERACTIVE_USER"
+fi
+
+UPDATE_EXISTING_SETUP=false
+if [ -x "$INSTALL_DIR/Illumina" ] && [ -n "$PREVIOUS_RUNTIME_USER" ]; then
+    echo "  An existing Illumina installation was detected (runtime account: $PREVIOUS_RUNTIME_USER)."
+    echo ""
+    echo "  [1] Update / repair this installation (keep its account and sign-in behavior)"
+    echo "  [2] Change the installation type"
+    read -p "  Select setup action (press ENTER for 1): " REPAIR_MODE
+    [ "$REPAIR_MODE" != "2" ] && UPDATE_EXISTING_SETUP=true
+fi
+
+if [ "$UPDATE_EXISTING_SETUP" = true ]; then
+    HUMAN_USER="$PREVIOUS_RUNTIME_USER"
+    USE_AVA_USER=false; [ "$HUMAN_USER" = "avauser" ] && USE_AVA_USER=true
+    echo "  Updating the existing installation; runtime account '$HUMAN_USER' and sign-in behavior are preserved."
+else
+    echo "  How will this computer be used?"
+    echo ""
+    echo "  [1] Church AVA PC - dedicated account (Recommended for permanent installations)"
+    echo "      Creates the standard Ubuntu account 'avauser', signs it in automatically"
+    echo "      after restart, and opens Illumina Portal automatically at sign-in."
+    echo ""
+    echo "  [2] Try or test Illumina - use $INTERACTIVE_USER"
+    echo "      Uses your current Ubuntu account. No new account is created, and"
+    echo "      automatic sign-in stays off unless you explicitly enable it."
+    echo ""
+    echo "  This choice concerns the Ubuntu sign-in account. Illumina itself has no login."
+    while true; do
+        read -p "  Type 1 or 2, then press ENTER (there is no default): " MODE
+        [[ "$MODE" =~ ^[12]$ ]] && break
+    done
+    USE_AVA_USER=true; [ "$MODE" = "2" ] && USE_AVA_USER=false
+fi
 
 AUTO_LOGIN_ON=false
 if [ "$USE_AVA_USER" = true ]; then
@@ -239,13 +269,22 @@ if [ "$USE_AVA_USER" = true ]; then
     AUTO_LOGIN_ON=true
     echo "  Auto sign-in configured for avauser - it activates at the next restart."
 else
-    HUMAN_USER="$INTERACTIVE_USER"
-    echo ""
-    echo "  Auto sign-in lets the PC boot straight into Illumina without having to login."
-    echo "  Choose No if this is your own laptop or to disable Auto sign-in."
-    read -p "  Enable auto sign-in for $HUMAN_USER? [y/N] (ENTER = No): " WANT_AUTO
-    if [[ "$WANT_AUTO" =~ ^[yY]$ ]]; then AUTO_LOGIN_ON=true; echo "  Auto sign-in enabled for $HUMAN_USER."; fi
+    if [ "$UPDATE_EXISTING_SETUP" != true ]; then HUMAN_USER="$INTERACTIVE_USER"; fi
+    if [ "$UPDATE_EXISTING_SETUP" = true ]; then
+        if grep -q '^AutomaticLoginEnable=true' /etc/gdm3/custom.conf 2>/dev/null \
+            && grep -q "^AutomaticLogin=$HUMAN_USER$" /etc/gdm3/custom.conf 2>/dev/null; then
+            AUTO_LOGIN_ON=true
+        fi
+        echo "  Existing sign-in behavior for $HUMAN_USER is unchanged."
+    else
+        echo ""
+        echo "  Auto sign-in lets the PC boot straight into Illumina without having to login."
+        echo "  Choose No if this is your own laptop or to disable Auto sign-in."
+        read -p "  Enable auto sign-in for $HUMAN_USER? [y/N] (ENTER = No): " WANT_AUTO
+        if [[ "$WANT_AUTO" =~ ^[yY]$ ]]; then AUTO_LOGIN_ON=true; echo "  Auto sign-in enabled for $HUMAN_USER."; fi
+    fi
 fi
+printf '%s\n' "$HUMAN_USER" > "$RUNTIME_USER_FILE"
 
 # Grant the AVA PC account read access to the GitHub token
 if [ -f "$TOKEN_FILE" ]; then
@@ -413,34 +452,37 @@ setcap 'cap_net_bind_service=+ep' "$INSTALL_DIR/Illumina" 2>/dev/null || true
 # ----------------------------- [8/9] SURVEY, CERT, OVERRIDES ----------------
 echo -e "\n==> [7/9] Site survey, HTTPS certificate, and machine settings..."
 echo ""
-echo "  Every church is wired differently, so we ask a few quick questions."
-echo "  ENTER accepts the suggested default for each, and everything here can"
-echo "  be changed later in Menu->Settings. Streaming, smart plugs and LED"
-echo "  brightness are not asked here - they are usually not wired up yet on"
-echo "  install day, and Settings switches them on whenever you are ready."
-read -p "  [1/4] Do you have a RIGHT Display (in addition to the Left Display)? [y/N] (ENTER = No): " R_WALL
-read -p "  [2/4] Retrieve Prayer/Announcement slides from Google Drive? [y/N] (ENTER = No): " SYNC
-RIGHT_ON=false;  [[ "$R_WALL" =~ ^[yY]$ ]] && RIGHT_ON=true
-SYNC_ON=false;   [[ "$SYNC"   =~ ^[yY]$ ]] && SYNC_ON=true
-# The folder IDs belong to question 2 - ask them immediately while the
-# operator still has the Drive browser tab open, not three questions later.
-PRAYER_ID=""; ANN_ID=""
-if [ "$SYNC_ON" = true ]; then
-    read -p "       Prayer slides folder ID (Google Drive): " PRAYER_ID
-    read -p "       Announcements slides folder ID (Google Drive): " ANN_ID
-    if [ -z "$PRAYER_ID" ] || [ -z "$ANN_ID" ]; then
-        SYNC_ON=false
-        echo "  A folder ID was left empty, so Drive sync stays OFF."
-    fi
-fi
-
-# Display languages. On a re-install the machine's existing choices become
-# the defaults (ENTER keeps them); fresh installs default to English primary
-# + Simplified Chinese secondary. Values are the app's LanguageCode enum
-# names - they land in AppSettingsOverrides.json's Localization section.
 LANG_CODES=("" "English" "ChineseSimplified" "ChineseTraditional" "Indonesian" "Malay")
 LANG_NAMES=("" "English" "Simplified Chinese" "Traditional Chinese" "Bahasa Indonesia" "Bahasa Melayu")
 OVERRIDES="$INSTALL_DIR/AppData/AppSettingsOverrides.json"
+
+if [ "$UPDATE_EXISTING_SETUP" = true ]; then
+    echo "  Keeping the existing display, Drive sync, and language settings."
+    [ "$(jq -r '.Kiosk.RightWallEnabled // false' "$OVERRIDES" 2>/dev/null)" = "true" ] && RIGHT_ON=true || RIGHT_ON=false
+    PRAYER_ID=$(jq -r '.SlideLibrary.GoogleDrive.PrayerFolderId // empty' "$OVERRIDES" 2>/dev/null)
+    ANN_ID=$(jq -r '.SlideLibrary.GoogleDrive.AnnouncementsFolderId // empty' "$OVERRIDES" 2>/dev/null)
+    if [ -n "$PRAYER_ID" ] && [ -n "$ANN_ID" ]; then SYNC_ON=true; else SYNC_ON=false; fi
+else
+    echo "  Every church is wired differently, so we ask a few quick questions."
+    echo "  ENTER accepts the suggested default for each, and everything here can"
+    echo "  be changed later in Menu->Settings. Streaming, smart plugs and LED"
+    echo "  brightness are not asked here - they are usually not wired up yet on"
+    echo "  install day, and Settings switches them on whenever you are ready."
+    read -p "  [1/4] Do you have a RIGHT Display (in addition to the Left Display)? [y/N] (ENTER = No): " R_WALL
+    read -p "  [2/4] Retrieve Prayer/Announcement slides from Google Drive? [y/N] (ENTER = No): " SYNC
+    RIGHT_ON=false;  [[ "$R_WALL" =~ ^[yY]$ ]] && RIGHT_ON=true
+    SYNC_ON=false;   [[ "$SYNC"   =~ ^[yY]$ ]] && SYNC_ON=true
+    PRAYER_ID=""; ANN_ID=""
+    if [ "$SYNC_ON" = true ]; then
+        read -p "       Prayer slides folder ID (Google Drive): " PRAYER_ID
+        read -p "       Announcements slides folder ID (Google Drive): " ANN_ID
+        if [ -z "$PRAYER_ID" ] || [ -z "$ANN_ID" ]; then
+            SYNC_ON=false
+            echo "  A folder ID was left empty, so Drive sync stays OFF."
+        fi
+    fi
+fi
+
 PRIMARY_DEFAULT=1; SECONDARY_DEFAULT=2
 if [ -f "$OVERRIDES" ]; then
     CUR_P=$(jq -r '.Localization.PrimaryLanguage // empty' "$OVERRIDES" 2>/dev/null || true)
@@ -460,12 +502,15 @@ read_language() {
     [[ "$SEL" =~ ^[1-5]$ ]] || SEL=$DEFAULT
     LANG_PICK=$SEL
 }
-read_language "[3/4] Choose the PRIMARY display language:" "$PRIMARY_DEFAULT"; PRIMARY_IDX=$LANG_PICK
-while true; do
-    read_language "[4/4] Choose the SECONDARY display language:" "$SECONDARY_DEFAULT"; SECONDARY_IDX=$LANG_PICK
-    [ "$SECONDARY_IDX" != "$PRIMARY_IDX" ] && break
-    echo "  Secondary cannot be the same as primary (${LANG_NAMES[$PRIMARY_IDX]}) - please pick a different one."
-done
+PRIMARY_IDX=$PRIMARY_DEFAULT; SECONDARY_IDX=$SECONDARY_DEFAULT
+if [ "$UPDATE_EXISTING_SETUP" != true ]; then
+    read_language "[3/4] Choose the PRIMARY display language:" "$PRIMARY_DEFAULT"; PRIMARY_IDX=$LANG_PICK
+    while true; do
+        read_language "[4/4] Choose the SECONDARY display language:" "$SECONDARY_DEFAULT"; SECONDARY_IDX=$LANG_PICK
+        [ "$SECONDARY_IDX" != "$PRIMARY_IDX" ] && break
+        echo "  Secondary cannot be the same as primary (${LANG_NAMES[$PRIMARY_IDX]}) - please pick a different one."
+    done
+fi
 PRIMARY_LANG=${LANG_CODES[$PRIMARY_IDX]}; SECONDARY_LANG=${LANG_CODES[$SECONDARY_IDX]}
 echo "  Languages: ${LANG_NAMES[$PRIMARY_IDX]} (primary) + ${LANG_NAMES[$SECONDARY_IDX]} (secondary)"
 
@@ -763,6 +808,10 @@ create_desktop_file "$DESKTOP_DIR/restart-illumina.desktop" "Restart Illumina (o
 # 3. The Auto-Start Shortcut (Runs silently on every login - auto SIGN-IN only
 # controls whether a password is needed, never whether the backend starts)
 create_desktop_file "$AUTOSTART_DIR/illumina-backend.desktop" "Illumina Backend" "$INSTALL_DIR/start-backend.sh --silent"
+if [ "$USE_AVA_USER" = true ]; then
+    create_desktop_file "$AUTOSTART_DIR/illumina-portal.desktop" "Illumina Portal" "$CHROME_BIN_SAFE $PORTAL_CHROME_FLAGS --app=$PORTAL_URL" "$INSTALL_DIR/wwwroot/icon-256.png"
+    echo "  The dedicated AVA account will open Illumina Portal automatically at every sign-in."
+fi
 echo "  'Illumina Portal' is on the desktop and pinned to the taskbar for $HUMAN_USER; the emergency restart sits beside it, clearly marked."
 
 echo -e "\n==> [9/9] Opening the network doors and keeping the PC awake..."
@@ -791,42 +840,48 @@ echo "   - Device Setup   : Tapo smart plugs (power schedules), Novastar brightn
 echo "   - Appearance     : languages, hymn layouts, display fonts, themes"
 echo "   - Check for Updates : one-tap software and hymn/Bible library updates"
 echo ""
-echo "  Congratulations! You are all set! Here is how to start your first session:"
-echo ""
-echo "   1. The engine is ALREADY RUNNING (the launch check started it), and"
-echo "      from the next boot on it will start itself automatically."
-echo ""
-echo "   2. Click the 'Illumina Portal' icon on the taskbar."
-echo "      The control panel will open, and your displays will wake up!"
-echo ""
-echo "  From now on, the backend starts automatically every time the PC"
-echo "  boots. You only ever need to click the 'Illumina Portal' icon."
-echo ""
-if [ "$USE_AVA_USER" = true ]; then
-    echo "  Maintenance note: '$HUMAN_USER' has no administrator rights by design"
-    echo "  (that is what makes the kiosk safe). To re-run this installer or do"
-    echo "  system maintenance later, sign in as $INTERACTIVE_USER instead."
-    echo ""
+PORTAL_OPENED=false
+if [ "$USE_AVA_USER" != true ] && [ "$NATIVE_GNOME_WAYLAND" != true ] && [ -S "/run/user/$USER_UID/bus" ]; then
+    sudo -u "$HUMAN_USER" DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/$USER_UID/bus" \
+        "$CHROME_BIN_SAFE" $PORTAL_CHROME_FLAGS --app="$PORTAL_URL" > /dev/null 2>&1 &
+    PORTAL_OPENED=true
 fi
-# The launch-check crashes during earlier failed install attempts (if any)
-# left core dumps in /var/crash, and Apport nags about them with a "System
-# program problem detected" popup at the next login. Sweep ours away - a
-# kiosk PC should never greet a volunteer with a crash dialog.
+
+if [ "$USE_AVA_USER" = true ]; then
+    echo "  Next: restart this PC. Ubuntu will sign into AVA PC and open"
+    echo "  Illumina Portal automatically. Illumina itself has no separate login."
+    echo "  For maintenance or to re-run this installer, sign in as $INTERACTIVE_USER."
+elif [ "$NATIVE_GNOME_WAYLAND" = true ]; then
+    echo "  Next: restart once so GNOME Shell can load Illumina's window helper."
+    echo "  Then open 'Illumina Portal' from the taskbar. No separate login is needed."
+else
+    echo "  The engine is already running and Illumina Portal $( [ "$PORTAL_OPENED" = true ] && echo 'is now open' || echo 'can be opened from the taskbar' )."
+    echo "  Next time, click 'Illumina Portal'. No separate login is needed."
+fi
+echo ""
+
+INTERACTIVE_UID=$(id -u "$INTERACTIVE_USER")
+if [ -S "/run/user/$INTERACTIVE_UID/bus" ]; then
+    if [ "$USE_AVA_USER" = true ]; then
+        COMPLETION_TEXT="Illumina is installed.\n\nRestart this PC to sign into AVA PC and open Illumina Portal automatically.\n\nSign in as $INTERACTIVE_USER for maintenance. Illumina itself has no separate login."
+    elif [ "$NATIVE_GNOME_WAYLAND" = true ]; then
+        COMPLETION_TEXT="Illumina is installed and running.\n\nRestart once to load the GNOME window helper, then open Illumina Portal from the taskbar.\n\nIllumina itself has no separate login."
+    else
+        COMPLETION_TEXT="Illumina is installed and running.\n\nIllumina Portal is ready. Illumina itself has no separate login."
+    fi
+    sudo -u "$INTERACTIVE_USER" DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/$INTERACTIVE_UID/bus" \
+        zenity --info --title="Illumina setup complete" --text="$COMPLETION_TEXT" --width=460 > /dev/null 2>&1 || true
+fi
+
+# Remove stale crash reports from earlier failed installations so a kiosk PC
+# never greets its operator with an unrelated crash dialog.
 rm -f /var/crash/*[Ii]llumina* 2>/dev/null || true
 
-if [ "$NATIVE_GNOME_WAYLAND" = true ]; then
-    echo "  Native Wayland setup needs ONE full restart before opening the portal,"
-    echo "  so GNOME Shell can load Illumina's window-management helper."
-    echo ""
-fi
-
-if [ "$AUTO_LOGIN_ON" = true ] || [ "$NATIVE_GNOME_WAYLAND" = true ]; then
-    read -p "  Would you like to restart now to finish setup? [y/N] (ENTER = No): " ANS
-    if [[ "$ANS" =~ ^[yY]$ ]]; then
-        # Plain 'reboot' is refused while another user's graphical session is
-        # still logged in (GNOME holds a shutdown inhibitor). The operator
-        # explicitly asked for the restart, so -i (ignore inhibitors) is the
-        # correct tool here.
+if [ "$USE_AVA_USER" = true ] || [ "$NATIVE_GNOME_WAYLAND" = true ]; then
+    read -p "  Restart now to finish setup? [Y/n] (ENTER = Yes): " ANS
+    if [[ ! "$ANS" =~ ^[nN]$ ]]; then
+        # The operator explicitly requested the restart; -i handles another
+        # signed-in user's GNOME shutdown inhibitor.
         systemctl reboot -i
     fi
 fi

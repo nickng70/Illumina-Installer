@@ -4,7 +4,7 @@ Welcome, and thank you for helping your church bring **Illumina** to life. Illum
 
 > 💡 *Illumina is built with Blazor and .NET, giving us a modern, web-based foundation that is easier to maintain, update, and extend. It runs on both Windows and Linux, and its browser-based interface works on iOS and Android devices too, so the whole congregation can follow along from any device.*
 
-This guide will turn a standard Windows or Ubuntu PC into a dedicated, self-healing Illumina kiosk in just a few minutes. No IT background is needed. The installer asks a handful of simple questions, and pressing ENTER always accepts the safe default. It then takes care of everything else, including certificates, dependencies, displays, and firewall settings, quietly and reliably.
+This guide will turn a standard Windows or Ubuntu PC into a dedicated, self-healing Illumina kiosk in just a few minutes. No IT background is needed. Ordinary setup questions offer a safe default; the important choice between a permanent church AVA PC and a test installation always requires an explicit answer. The installer then handles certificates, dependencies, displays, firewall settings, and the first launch.
 
 ---
 
@@ -70,13 +70,13 @@ irm https://raw.githubusercontent.com/nickng70/Illumina-Installer/main/install-w
 ### Step 3: A Few Friendly Questions
 The installer walks you through a short, self-explanatory setup:
 * **Access Token:** Paste your GitHub token (kept hidden as you type).
-* **Environment Profile:** A dedicated, locked-down kiosk account (`avauser`), or your current Windows account (great for trying Illumina on a laptop).
+* **How this computer will be used:** Explicitly choose **Church AVA PC** (creates the standard `avauser` Windows account, auto sign-in, and automatic portal launch) or **Try or test Illumina** (uses your current account; no new account and no auto sign-in by default). This is a Windows account choice—Illumina itself has no separate login.
 * **Hardware & Language Survey:** Four quick questions — Right Display, Google Drive sync, and your primary + secondary display languages (English, Simplified/Traditional Chinese, Bahasa Indonesia, Bahasa Melayu). ENTER accepts the suggestion every time. Streaming/CG, smart plugs, and Novastar brightness aren't asked here: they're rarely wired up on install day, and **Menu → Settings** switches them on whenever you're ready.
-* **Auto Sign-In:** Boot straight into Illumina without a password. *Security note: this stores the account password in the machine registry, readable by administrators — the standard trade-off for a kiosk PC.*
+* **Auto Sign-In for a current-account installation:** Off by default. *Security note: enabling it stores the account password in the machine registry, readable by administrators—the standard trade-off for a kiosk PC.*
 * **Tips while you wait:** During the downloads, the installer shares rotating "Did you know?" tips — a mini-tour of what Illumina can do once your hardware arrives.
 
 ### Step 4: You're Live
-That's it — Illumina is installed and running. The new **Illumina Portal** desktop shortcut opens your control panel, and your displays wake the moment it loads. Enable Auto Sign-In and the installer offers an optional reboot to activate the zero-touch boot sequence.
+A test/current-account installation starts Illumina, verifies the portal, and opens it automatically. A dedicated AVA PC installation offers a confirmed restart; Windows then signs into **AVA PC** and opens the portal automatically. Your administrator account remains available for maintenance. The **Illumina Portal** desktop shortcut remains the everyday launcher if you ever close it.
 
 ---
 
@@ -101,11 +101,11 @@ sudo apt-get update && sudo apt-get install -y curl && curl -sSL https://raw.git
 ### Step 3: A Few Friendly Questions
 * **Sudo Password:** Authorizes the installation. *When typing passwords in a Linux terminal, the screen stays completely blank (no asterisks) — that's normal POSIX security; just type and press Enter.*
 * **Access Token:** Your GitHub read-only token.
-* **Environment Profile:** A dedicated `avauser` or your current account.
+* **How this computer will be used:** Explicitly choose **Church AVA PC** (dedicated `avauser`, auto sign-in, and automatic portal launch) or **Try or test Illumina** (current account, no new account, and no auto sign-in by default). Illumina itself has no separate login.
 * **Hardware & Language Survey:** Right Display, Google Drive sync, and your primary + secondary display languages — that's all. Streaming, Home Assistant, and Novastar live in **Menu → Settings** for when your hardware arrives (plus the same rotating tips while the downloads run).
 
-### Step 4: Restart Once, Then You're Live
-Illumina is installed and running immediately. On Ubuntu 26.04 (or an earlier Ubuntu running GNOME/Wayland), accept the installer's restart prompt before opening the portal: GNOME Shell must load Illumina's native window-management helper once so every kiosk window can land on its assigned monitor. Earlier X11 installations only need the optional Auto Sign-In restart. When upgrading from the earlier unsupported Wayland attempt, the installer also clears stale pseudo-screen window geometry once and keeps a backup beside the settings file; all display enable flags and unrelated settings are preserved.
+### Step 4: You're Live
+A test/current-account installation opens the portal immediately after the launch check. A dedicated AVA PC installation offers a confirmed restart, then signs into **AVA PC** and opens the portal automatically. On Ubuntu 26.04 (or an earlier Ubuntu running GNOME/Wayland), one restart is required before opening the portal so GNOME Shell can load Illumina's native window-management helper. When upgrading from the earlier unsupported Wayland attempt, the installer also clears stale pseudo-screen window geometry once and keeps a backup beside the settings file; all display enable flags and unrelated settings are preserved.
 
 New Ubuntu installations start with **CG and Broadcast Encoder disabled**; enable them later in **Menu → Settings → Displays** when your streaming hardware is ready. The Right Display still follows your installer survey answer. On the dedicated auto-login AVA account, the portal has an isolated Chrome profile and all Illumina Chrome profiles use Chrome's basic password store because GNOME cannot unlock its login keyring without a password prompt—do not save unrelated website passwords in those profiles.
 
@@ -131,7 +131,7 @@ Illumina is built around one simple, stress-free rule: **the displays follow the
 Once deployed, the PC is designed to be as stress-free as possible during live services.
 
 ### Powering On
-If Auto Sign-In was enabled, simply press the power button. The system boots, signs in silently, and waits for the portal to open — at which point every display wakes on its own.
+On a dedicated AVA PC, simply press the power button. The system signs into **AVA PC**, starts the backend, and opens **Illumina Portal** automatically; the configured displays then wake on their own. On a current-account/test installation, sign in normally and click **Illumina Portal**.
 
 ### How Illumina Starts (for the curious)
 There is no Windows Service or systemd unit. The backend starts through the AVA account's own login, so it always runs as the unprivileged kiosk user:
@@ -154,7 +154,7 @@ Both run the same `start-backend` script: stop any stale backend, start a fresh 
 
 **In the app:** open **Menu → Check for Updates**. New software installs with one tap (Illumina restarts itself); hymn, Bible, and article library updates apply with **no restart at all** — and anything a church edited locally is backed up before being replaced.
 
-**From the command line (optional):** the installer is idempotent. Re-running the exact same command from Step 2 updates Illumina in place, preserving all settings, media libraries, slide decks, and recordings.
+**From the command line (optional):** re-running the exact same command detects the existing installation and offers **Update / repair**, preserving its runtime account, sign-in behavior, hardware/language survey, settings, media libraries, slide decks, and recordings. Choose **Change the installation type** only when you intentionally want the full setup questionnaire again.
 
 ---
 
