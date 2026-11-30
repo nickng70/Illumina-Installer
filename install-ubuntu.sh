@@ -338,6 +338,10 @@ PRESERVE=$(mktemp -d)
 for ITEM in AppData MediaContent SlideContent Recordings; do
     if [ -d "$INSTALL_DIR/$ITEM" ]; then mv "$INSTALL_DIR/$ITEM" "$PRESERVE/$ITEM"; fi
 done
+if [ -f "$INSTALL_DIR/Data/ServiceLibrary/StreamingUrlPresets.json" ] && [ ! -f "$PRESERVE/AppData/StreamingUrlPresets.json" ]; then
+    mkdir -p "$PRESERVE/AppData"
+    cp "$INSTALL_DIR/Data/ServiceLibrary/StreamingUrlPresets.json" "$PRESERVE/AppData/StreamingUrlPresets.json"
+fi
 if [ -d "$INSTALL_DIR/Data/Localization" ]; then
     mkdir -p "$PRESERVE/Data"
     mv "$INSTALL_DIR/Data/Localization" "$PRESERVE/Data/Localization"

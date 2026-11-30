@@ -409,6 +409,12 @@ foreach ($item in @("AppData", "MediaContent", "SlideContent", "Recordings")) {
     $src = Join-Path $InstallDir $item
     if (Test-Path $src) { Move-Item $src (Join-Path $Preserve $item) -Force }
 }
+$legacyUrlPresets = "$InstallDir\Data\ServiceLibrary\StreamingUrlPresets.json"
+$migratedUrlPresets = "$Preserve\AppData\StreamingUrlPresets.json"
+if ((Test-Path $legacyUrlPresets) -and -not (Test-Path $migratedUrlPresets)) {
+    New-Item -ItemType Directory -Path "$Preserve\AppData" -Force | Out-Null
+    Copy-Item $legacyUrlPresets $migratedUrlPresets -Force
+}
 if (Test-Path "$InstallDir\Data\Localization") {
     New-Item -ItemType Directory -Path "$Preserve\Data" -Force | Out-Null
     Move-Item "$InstallDir\Data\Localization" "$Preserve\Data\Localization" -Force
