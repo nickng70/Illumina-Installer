@@ -263,7 +263,7 @@ if ($updateExistingSetup) {
         Write-Host "  (Your current account is already a Standard user, which is suitable for Option 2.)" -ForegroundColor Cyan
     }
     do {
-        $mode = Read-Host "`n  Type 1 or 2, then press ENTER (there is no default)"
+        $mode = Read-Host "`n  Type 1 or 2, then press ENTER"
     } while ($mode -notmatch '^[12]$')
     $useAvaUser = ($mode -eq '1')
 }
