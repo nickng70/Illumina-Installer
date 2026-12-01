@@ -243,7 +243,7 @@ else
     echo ""
     echo "  This choice concerns the Ubuntu sign-in account. Illumina itself has no login."
     while true; do
-        read -p "  Type 1 or 2, then press ENTER (there is no default): " MODE
+        read -p "  Type 1 or 2, then press ENTER: " MODE
         [[ "$MODE" =~ ^[12]$ ]] && break
     done
     USE_AVA_USER=true; [ "$MODE" = "2" ] && USE_AVA_USER=false
