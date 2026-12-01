@@ -76,9 +76,14 @@ $Winlogon = "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon"
 Set-ItemProperty $Winlogon "AutoAdminLogon" "0" -Type String -ErrorAction SilentlyContinue
 Set-ItemProperty $Winlogon "DefaultPassword" "" -Type String -ErrorAction SilentlyContinue
 
-# 6. Remove Files
-Write-Host "==> Removing application files..." -ForegroundColor Green
+# 6. Remove Files and the installer-provisioned update/restart tasks
+Write-Host "==> Removing application files and update tasks..." -ForegroundColor Green
+Unregister-ScheduledTask -TaskName "Illumina Software Update" -Confirm:$false -ErrorAction SilentlyContinue
+Unregister-ScheduledTask -TaskName "Illumina Backend" -Confirm:$false -ErrorAction SilentlyContinue
+Unregister-ScheduledTask -TaskName "Illumina Portal" -Confirm:$false -ErrorAction SilentlyContinue
 if (Test-Path $InstallDir) { Remove-Item $InstallDir -Recurse -Force }
+Remove-Item "$MachineDir\updater" -Recurse -Force -ErrorAction SilentlyContinue
+Remove-Item "$MachineDir\UpdateQueue" -Recurse -Force -ErrorAction SilentlyContinue
 
 $keepMachineDir = Read-Host "  Keep machine settings (GitHub token, Google Drive keys, display overrides) for future installs? [Y/n] (ENTER = Yes)"
 if ($keepMachineDir -match '^[nN]') {

@@ -216,6 +216,14 @@ elif [ -f "/home/$INTERACTIVE_USER/.config/autostart/illumina-backend.desktop" ]
     PREVIOUS_RUNTIME_USER="$INTERACTIVE_USER"
 fi
 
+# Fresh defaults are a one-time deployment action. Changing account type or
+# reinstalling over preserved machine state must not reset operator choices.
+FRESH_INSTALL=true
+if [ -x "$INSTALL_DIR/Illumina" ] || [ -f "$INSTALL_DIR/AppData/AppSettingsOverrides.json" ] \
+    || [ -f "$MACHINE_DIR/current-version" ] || [ -n "$PREVIOUS_RUNTIME_USER" ]; then
+    FRESH_INSTALL=false
+fi
+
 UPDATE_EXISTING_SETUP=false
 if [ -x "$INSTALL_DIR/Illumina" ] && [ -n "$PREVIOUS_RUNTIME_USER" ]; then
     echo "  An existing Illumina installation was detected (runtime account: $PREVIOUS_RUNTIME_USER)."
@@ -234,8 +242,11 @@ else
     echo "  How will this computer be used?"
     echo ""
     echo "  [1] Church AVA PC - dedicated account (Recommended for permanent installations)"
-    echo "      Creates the standard Ubuntu account 'avauser', signs it in automatically"
-    echo "      after restart, and opens Illumina Portal automatically at sign-in."
+    echo "      Creates the standard Ubuntu account 'avauser' (shown as 'AVA PC'),"
+    echo "      signs it in automatically, and opens Illumina Portal at sign-in."
+    echo "      A separate account keeps AV operation away from administrator/personal"
+    echo "      files and browser sessions, reduces accidental system changes, and"
+    echo "      ensures automatic sign-in exposes only the standard AV workspace."
     echo ""
     echo "  [2] Try or test Illumina - use $INTERACTIVE_USER"
     echo "      Uses your current Ubuntu account. No new account is created, and"
@@ -243,7 +254,7 @@ else
     echo ""
     echo "  This choice concerns the Ubuntu sign-in account. Illumina itself has no login."
     while true; do
-        read -p "  Type 1 or 2, then press ENTER: " MODE
+        read -p "  Type 1 or 2, then press ENTER (there is no default): " MODE
         [[ "$MODE" =~ ^[12]$ ]] && break
     done
     USE_AVA_USER=true; [ "$MODE" = "2" ] && USE_AVA_USER=false
@@ -601,7 +612,7 @@ fi
 CFT_CONFIGURED_PATH="$BROADCAST_CHROME_PATH"
 [ -x "$BROADCAST_CHROME_PATH" ] || CFT_CONFIGURED_PATH=""
 jq \
-  --argjson right "$RIGHT_ON" --argjson sync "$SYNC_ON" \
+  --argjson right "$RIGHT_ON" --argjson sync "$SYNC_ON" --argjson fresh "$FRESH_INSTALL" \
   --arg plang "$PRIMARY_LANG" --arg slang "$SECONDARY_LANG" \
   --arg key "$KEY_JSON" --arg prayer "$PRAYER_ID" --arg ann "$ANN_ID" \
   --arg soffice "/usr/bin/soffice" --arg ffmpeg "/usr/bin/ffmpeg" \
@@ -610,9 +621,18 @@ jq \
     .Urls = "https://localhost;http://0.0.0.0:80"
     | .Kestrel = { Certificates: { Default: { Path: $pfx, Password: $pfxpass } } }
     | .Kiosk = ((.Kiosk // {}) + { BaseUrl: "https://localhost", Enabled: true,
-                                   RightWallEnabled: $right,
-                                   CgEnabled: (.Kiosk.CgEnabled // false),
-                                   ProgramEnabled: (.Kiosk.ProgramEnabled // false) })
+                                   RightWallEnabled: $right }
+                + (if $fresh then {
+                    OperatorPortalPercentage: 75,
+                    LeftConfidenceMonitorEnabled: true, LeftConfidenceMonitorAlwaysOnTop: true,
+                    RightConfidenceMonitorEnabled: true, RightConfidenceMonitorAlwaysOnTop: true,
+                    CgEnabled: false, CgHideFromTaskbar: true,
+                    CgConfidenceMonitorEnabled: true, CgConfidenceMonitorAlwaysOnTop: true,
+                    ProgramEnabled: false,
+                    ProgramConfidenceMonitorEnabled: true, ProgramConfidenceMonitorAlwaysOnTop: true,
+                    AuxHallEnabled: true, ProgramHideFromTaskbar: true,
+                    TwitchConfidenceMonitorEnabled: false
+                  } else {} end))
     | .Kiosk.BroadcastChromePath = (if (.Kiosk.BroadcastChromePath // "") == ""
                                       or ((.Kiosk.BroadcastChromePath // "") | test("^[A-Za-z]:[\\\\/]"))
                                     then $cft else .Kiosk.BroadcastChromePath end)
@@ -831,7 +851,7 @@ echo "  Firewall allows congregation phones (port 80); the portal stays localhos
 
 echo ""
 echo "=================================================="
-echo "   Setup complete - Illumina $TAG_NAME is ready!"
+echo "   Congratulations - Illumina $TAG_NAME is ready!"
 echo "=================================================="
 echo "   AVA PC Account: $HUMAN_USER"
 echo "   Auto sign-in  : $([ "$AUTO_LOGIN_ON" = true ] && echo 'configured' || echo 'off - normal logon screen')"
@@ -867,14 +887,14 @@ echo ""
 INTERACTIVE_UID=$(id -u "$INTERACTIVE_USER")
 if [ -S "/run/user/$INTERACTIVE_UID/bus" ]; then
     if [ "$USE_AVA_USER" = true ]; then
-        COMPLETION_TEXT="Illumina is installed.\n\nRestart this PC to sign into AVA PC and open Illumina Portal automatically.\n\nSign in as $INTERACTIVE_USER for maintenance. Illumina itself has no separate login."
+        COMPLETION_TEXT="Congratulations! Illumina $TAG_NAME is installed, and your dedicated AVA PC account is ready.\n\nSecure local HTTPS, automatic startup, your display and language preferences, and the Portal and recovery shortcuts are all set up.\n\nRestart now to sign into AVA PC and open Illumina automatically. You're one restart away from a calmer, simpler service!"
     elif [ "$NATIVE_GNOME_WAYLAND" = true ]; then
-        COMPLETION_TEXT="Illumina is installed and running.\n\nRestart once to load the GNOME window helper, then open Illumina Portal from the taskbar.\n\nIllumina itself has no separate login."
+        COMPLETION_TEXT="Congratulations! Illumina $TAG_NAME is installed and running.\n\nSecure local HTTPS, automatic startup, your preferences, and the Portal and recovery shortcuts are ready.\n\nRestart once to load the GNOME window helper, then open Illumina Portal from the taskbar. You're almost there!"
     else
-        COMPLETION_TEXT="Illumina is installed and running.\n\nIllumina Portal is ready. Illumina itself has no separate login."
+        COMPLETION_TEXT="Congratulations! Illumina $TAG_NAME is installed and running.\n\nSecure local HTTPS, automatic startup, your preferences, and the Portal and recovery shortcuts are ready.\n\nIllumina Portal is ready. You're all set - happy presenting!"
     fi
     sudo -u "$INTERACTIVE_USER" DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/$INTERACTIVE_UID/bus" \
-        zenity --info --title="Illumina setup complete" --text="$COMPLETION_TEXT" --width=460 > /dev/null 2>&1 || true
+        zenity --info --title="Welcome to Illumina!" --text="$COMPLETION_TEXT" --width=520 > /dev/null 2>&1 || true
 fi
 
 # Remove stale crash reports from earlier failed installations so a kiosk PC

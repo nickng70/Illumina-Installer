@@ -70,13 +70,13 @@ irm https://raw.githubusercontent.com/nickng70/Illumina-Installer/main/install-w
 ### Step 3: A Few Friendly Questions
 The installer walks you through a short, self-explanatory setup:
 * **Access Token:** Paste your GitHub token (kept hidden as you type).
-* **How this computer will be used:** Explicitly choose **Church AVA PC** (creates the standard `avauser` Windows account, auto sign-in, and automatic portal launch) or **Try or test Illumina** (uses your current account; no new account and no auto sign-in by default). This is a Windows account choice—Illumina itself has no separate login.
+* **How this computer will be used:** Explicitly choose **Church AVA PC** (creates the standard `avauser` Windows account, auto sign-in, and automatic portal launch) or **Try or test Illumina** (uses your current account; no new account and no auto sign-in by default). This is a Windows account choice—Illumina itself has no separate login. The dedicated account keeps everyday AV operation separate from administrator and personal files/browser sessions, reduces accidental system changes, and ensures automatic sign-in exposes only a standard AV workspace; the administrator account remains available for maintenance. For a new dedicated account, the installer requests a Windows-compatible password: at least 6 characters, any three of uppercase/lowercase letters, numbers, and symbols, without `avauser` or `ava`; it reprompts instead of aborting on a weak or mismatched entry.
 * **Hardware & Language Survey:** Four quick questions — Right Display, Google Drive sync, and your primary + secondary display languages (English, Simplified/Traditional Chinese, Bahasa Indonesia, Bahasa Melayu). ENTER accepts the suggestion every time. Streaming/CG, smart plugs, and Novastar brightness aren't asked here: they're rarely wired up on install day, and **Menu → Settings** switches them on whenever you're ready.
 * **Auto Sign-In for a current-account installation:** Off by default. *Security note: enabling it stores the account password in the machine registry, readable by administrators—the standard trade-off for a kiosk PC.*
 * **Tips while you wait:** During the downloads, the installer shares rotating "Did you know?" tips — a mini-tour of what Illumina can do once your hardware arrives.
 
 ### Step 4: You're Live
-A test/current-account installation starts Illumina, verifies the portal, and opens it automatically. A dedicated AVA PC installation offers a confirmed restart; Windows then signs into **AVA PC** and opens the portal automatically. Your administrator account remains available for maintenance. The **Illumina Portal** desktop shortcut remains the everyday launcher if you ever close it.
+A test/current-account installation starts Illumina, verifies the portal, and opens it automatically. A dedicated AVA PC installation offers a confirmed restart; Windows then signs into **AVA PC** and opens the portal automatically. Your administrator account remains available for maintenance. The **Illumina Portal** and **Restart Illumina** shortcuts are placed on the Public Desktop for both AVA and maintenance accounts; the Portal shortcut remains the everyday launcher if you ever close it.
 
 ---
 
@@ -107,7 +107,7 @@ sudo apt-get update && sudo apt-get install -y curl && curl -sSL https://raw.git
 ### Step 4: You're Live
 A test/current-account installation opens the portal immediately after the launch check. A dedicated AVA PC installation offers a confirmed restart, then signs into **AVA PC** and opens the portal automatically. On Ubuntu 26.04 (or an earlier Ubuntu running GNOME/Wayland), one restart is required before opening the portal so GNOME Shell can load Illumina's native window-management helper. When upgrading from the earlier unsupported Wayland attempt, the installer also clears stale pseudo-screen window geometry once and keeps a backup beside the settings file; all display enable flags and unrelated settings are preserved.
 
-New Ubuntu installations start with **CG and Broadcast Encoder disabled**; enable them later in **Menu → Settings → Displays** when your streaming hardware is ready. The Right Display still follows your installer survey answer. On the dedicated auto-login AVA account, the portal has an isolated Chrome profile and all Illumina Chrome profiles use Chrome's basic password store because GNOME cannot unlock its login keyring without a password prompt—do not save unrelated website passwords in those profiles.
+Fresh Windows and Ubuntu installations share the same display defaults: the operator portal uses 75% of the primary monitor, Left confidence monitors are ready, and both CG and Broadcast start disabled. CG taskbar-hiding and its confidence monitor are pre-selected for its first enable; Broadcast's confidence monitor, Aux Hall, and encoder-hiding preferences are likewise staged for first use. The Right Display follows the installer survey. These values are written only when no previous installation or preserved machine state exists: update / repair and changing the installation type preserve an existing machine's choices, and later parent toggles never force an operator's dependent choices back on. On the dedicated auto-login Ubuntu AVA account, the portal has an isolated Chrome profile and all Illumina Chrome profiles use Chrome's basic password store because GNOME cannot unlock its login keyring without a password prompt—do not save unrelated website passwords in those profiles.
 
 > *Re-running the installer later (e.g. for a manual update)? Sign in as your administrator account first (e.g. `avaadmin`) — the dedicated `avauser` account intentionally has no sudo rights, so the installer's `sudo` steps will politely refuse.*
 
@@ -136,7 +136,7 @@ On a dedicated AVA PC, simply press the power button. The system signs into **AV
 ### How Illumina Starts (for the curious)
 There is no Windows Service or systemd unit. The backend starts through the AVA account's own login, so it always runs as the unprivileged kiosk user:
 
-* **Windows:** `Illumina Backend AutoStart.lnk` in the AVA account's Startup folder (sign in as `avauser`, press **Win+R** → `shell:startup`). It's deliberately *not* in `shell:common startup` — the backend must never run elevated or under the wrong account.
+* **Windows:** the installer-provisioned `Illumina Backend` scheduled task runs at the chosen account's logon with limited interactive permissions. A dedicated installation also has an `Illumina Portal` logon task. These native tasks do not depend on a new account's profile or Startup folder having been initialized, and the same backend task provides the ordinary-user restart path after software updates.
 * **Ubuntu:** `~/.config/autostart/illumina-backend.desktop` in the AVA account, launched by GDM3 after auto sign-in.
 
 Both run the same `start-backend` script: stop any stale backend, start a fresh one hidden in the background. Illumina also writes a rolling daily log to `AppData/logs/` inside the install folder (14 days kept) — the first place to look when troubleshooting, and attachable to a **Menu → Tell Illumina** report with one tick.
@@ -152,7 +152,11 @@ Both run the same `start-backend` script: stop any stale backend, start a fresh 
 
 ## 🔄 Updates That Feel Like Magic
 
-**In the app:** open **Menu → Check for Updates**. New software installs with one tap (Illumina restarts itself); hymn, Bible, and article library updates apply with **no restart at all** — and anything a church edited locally is backed up before being replaced.
+**In the app:** open **Menu → Check for Updates**. New software installs with one tap (Illumina restarts itself); hymn, Bible, and article library updates apply with **no restart at all** — and anything a church edited locally is backed up before being replaced. The portal automatically retries its connection while the backend restarts.
+
+**One-time Windows update repair:** installations created before the secure update helper was introduced need one final elevated installer run. Choose **Update / repair**; the installer keeps the church's settings and content while provisioning the protected update task and the ordinary AVA-account restart task. Subsequent software updates need no administrator password.
+
+On Windows, the updater validates and stages the new release before Illumina closes, preserves the previous installation until the new backend answers, and automatically restores the previous version if the update fails. Its persistent log is `C:\ProgramData\Illumina\UpdateQueue\illumina-update.log`; include it with a support report if recovery instructions appear.
 
 **From the command line (optional):** re-running the exact same command detects the existing installation and offers **Update / repair**, preserving its runtime account, sign-in behavior, hardware/language survey, settings, media libraries, slide decks, and recordings. Choose **Change the installation type** only when you intentionally want the full setup questionnaire again.
 

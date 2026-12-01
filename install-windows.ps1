@@ -48,6 +48,10 @@ $CftVersion  = "157.0.8103.38"
 $CftUrl      = "https://storage.googleapis.com/chrome-for-testing-public/$CftVersion/win64/chrome-win64.zip"
 $CftSha256   = "ae0deef27d449e1d7529df7705d609bab102de48464da13567ed3dd2ee1a0586"
 $BroadcastChromePath = "$InstallDir\browser\chrome.exe"
+$UpdateTaskName = "Illumina Software Update"
+$BackendTaskName = "Illumina Backend"
+$PortalTaskName = "Illumina Portal"
+$UpdateBootstrapUrl = "https://raw.githubusercontent.com/nickng70/Illumina-Installer/main/update-windows-bootstrap.ps1"
 # ----------------------------------------------------------------------------
 
 function Log($m) { Write-Host "`n==> $m" -ForegroundColor Green }
@@ -232,6 +236,15 @@ if (Test-Path $runtimeUserFile) {
     $previousRuntimeUser = $interactiveUser
 }
 
+# Fresh defaults are a one-time deployment action, not a consequence of the
+# installer menu choice: changing account type or repairing an old installation
+# must never reset display preferences. Preserved machine state also counts as
+# an existing installation when the program files themselves are absent.
+$isFreshInstall = -not ((Test-Path "$InstallDir\Illumina.exe") -or
+    (Test-Path "$InstallDir\AppData\AppSettingsOverrides.json") -or
+    (Test-Path "$MachineDir\current-version") -or
+    (-not [string]::IsNullOrWhiteSpace($previousRuntimeUser)))
+
 $updateExistingSetup = $false
 if ((Test-Path "$InstallDir\Illumina.exe") -and $previousRuntimeUser) {
     Write-Host "  An existing Illumina installation was detected (runtime account: $previousRuntimeUser)." -ForegroundColor Cyan
@@ -249,8 +262,11 @@ if ($updateExistingSetup) {
     Write-Host "  How will this computer be used?"
     Write-Host ""
     Write-Host "  [1] Church AVA PC - dedicated account (Recommended for permanent installations)"
-    Write-Host "      Creates the standard Windows account 'avauser', signs it in automatically"
-    Write-Host "      after restart, and opens Illumina Portal automatically at sign-in."
+    Write-Host "      Creates the standard Windows account 'avauser' (shown as 'AVA PC'),"
+    Write-Host "      signs it in automatically, and opens Illumina Portal at sign-in."
+    Write-Host "      A separate account keeps AV operation away from administrator/personal"
+    Write-Host "      files and browser sessions, reduces accidental system changes, and"
+    Write-Host "      ensures automatic sign-in exposes only the standard AV workspace."
     Write-Host ""
     Write-Host "  [2] Try or test Illumina - use $interactiveUser"
     Write-Host "      Uses your current Windows account. No new account is created, and"
@@ -263,7 +279,7 @@ if ($updateExistingSetup) {
         Write-Host "  (Your current account is already a Standard user, which is suitable for Option 2.)" -ForegroundColor Cyan
     }
     do {
-        $mode = Read-Host "`n  Type 1 or 2, then press ENTER"
+        $mode = Read-Host "`n  Type 1 or 2, then press ENTER (there is no default)"
     } while ($mode -notmatch '^[12]$')
     $useAvaUser = ($mode -eq '1')
 }
@@ -273,12 +289,41 @@ $wl       = Get-ItemProperty $Winlogon -ErrorAction SilentlyContinue
 $autoOnNow   = ($wl.AutoAdminLogon -eq "1")
 $autoUserNow = $wl.DefaultUserName
 
-function Read-NewPassword([string]$what) {
-    $p1 = Read-Host $what
-    if (-not $p1) { return $null }
-    $p2 = Read-Host "  Type it once more to confirm"
-    if ($p1 -ne $p2) { throw "The two passwords did not match - nothing was changed. Please re-run the installer." }
-    return $p1
+function Test-AvaPasswordComplexity([string]$Password) {
+    if ($Password.Length -lt 6) { return $false }
+    $categories = 0
+    if ($Password -match '[a-z]') { $categories++ }
+    if ($Password -match '[A-Z]') { $categories++ }
+    if ($Password -match '[0-9]') { $categories++ }
+    if ($Password -match '[^A-Za-z0-9]') { $categories++ }
+    if ($categories -lt 3) { return $false }
+    foreach ($reserved in @('avauser', 'ava')) {
+        if ($Password.IndexOf($reserved, [StringComparison]::OrdinalIgnoreCase) -ge 0) { return $false }
+    }
+    return $true
+}
+function Read-NewPassword([string]$what, [switch]$RequireComplexity) {
+    while ($true) {
+        $p1 = Read-Host $what
+        if (-not $p1) {
+            if ($RequireComplexity) {
+                Write-Host "  A password is required for the dedicated AVA PC account." -ForegroundColor Yellow
+                continue
+            }
+            return $null
+        }
+        if ($RequireComplexity -and -not (Test-AvaPasswordComplexity $p1)) {
+            Write-Host "  Windows would reject that password. Use at least 6 characters and any 3 of:" -ForegroundColor Yellow
+            Write-Host "  uppercase letters, lowercase letters, numbers, and symbols; do not include 'avauser' or 'ava'."
+            continue
+        }
+        $p2 = Read-Host "  Type it once more to confirm"
+        if ($p1 -ne $p2) {
+            Write-Host "  The passwords did not match. Please try again." -ForegroundColor Yellow
+            continue
+        }
+        return $p1
+    }
 }
 function Set-AutoLogin([string]$user, [string]$pass) {
     Set-ItemProperty $Winlogon "AutoAdminLogon"    "1"               -Type String
@@ -300,16 +345,20 @@ if ($useAvaUser) {
         $PlainPass = $wl.DefaultPassword
         Log "Reusing avauser's existing password (re-install detected)."
     } else {
-        $PlainPass = Read-NewPassword "  Set the password for the AVA PC account ('avauser') - used for maintenance logins (typed twice to avoid typos)"
+        $PlainPass = Read-NewPassword "  Set the password for the AVA PC account ('avauser') - used for maintenance logins (typed twice to avoid typos)" -RequireComplexity
         if (-not $PlainPass) { throw "A new AVA PC account needs a password. Please re-run and provide one." }
     }
     $Sec = ConvertTo-SecureString $PlainPass -AsPlainText -Force
-    if (-not $existing) {
-        New-LocalUser -Name $HumanUser -FullName "AVA PC" -Password $Sec -PasswordNeverExpires | Out-Null
-        Log "Created dedicated account 'avauser' (its sign-in tile reads 'AVA PC')."
-    } else {
-        Set-LocalUser -Name $HumanUser -Password $Sec -PasswordNeverExpires $true
-        Log "Refreshed the existing AVA PC account 'avauser'."
+    try {
+        if (-not $existing) {
+            New-LocalUser -Name $HumanUser -FullName "AVA PC" -Password $Sec -PasswordNeverExpires | Out-Null
+            Log "Created dedicated account 'avauser' (its sign-in tile reads 'AVA PC')."
+        } else {
+            Set-LocalUser -Name $HumanUser -Password $Sec -PasswordNeverExpires $true
+            Log "Refreshed the existing AVA PC account 'avauser'."
+        }
+    } catch {
+        throw "Windows could not create or update the 'avauser' account with that password. Check this PC's local password policy and try a stronger password. Details: $($_.Exception.Message)"
     }
     $isAdminGrp = Get-LocalGroupMember -Group "Administrators" -Member $HumanUser -ErrorAction SilentlyContinue
     if ($isAdminGrp) {
@@ -637,10 +686,29 @@ $existingBroadcastPath = [string]$k.BroadcastChromePath
 if (($k.PSObject.Properties.Name -notcontains "BroadcastChromePath" -or [string]::IsNullOrWhiteSpace($existingBroadcastPath) -or $existingBroadcastPath.StartsWith("/")) -and (Test-Path $BroadcastChromePath)) {
     $k | Add-Member -NotePropertyName "BroadcastChromePath" -NotePropertyValue $BroadcastChromePath -Force
 }
-# CgEnabled/ProgramEnabled/CgConfidenceMonitorEnabled are deliberately NOT
-# stamped: the compiled-in defaults (CG + encoder on, CG monitor off) cover
-# install day, Settings -> Displays owns them thereafter, and a re-install
-# must never clobber what the church later chose.
+if ($isFreshInstall) {
+    # Fresh installs start with readable operator previews and no physical CG
+    # or Broadcast resource usage. Their dependent choices are staged while
+    # disabled, so first enable is useful without overwriting later choices.
+    $k | Add-Member -NotePropertyName "OperatorPortalPercentage" -NotePropertyValue 75 -Force
+    $k | Add-Member -NotePropertyName "LeftConfidenceMonitorEnabled" -NotePropertyValue $true -Force
+    $k | Add-Member -NotePropertyName "LeftConfidenceMonitorAlwaysOnTop" -NotePropertyValue $true -Force
+    $k | Add-Member -NotePropertyName "RightConfidenceMonitorEnabled" -NotePropertyValue $true -Force
+    $k | Add-Member -NotePropertyName "RightConfidenceMonitorAlwaysOnTop" -NotePropertyValue $true -Force
+    $k | Add-Member -NotePropertyName "CgEnabled" -NotePropertyValue $false -Force
+    $k | Add-Member -NotePropertyName "CgHideFromTaskbar" -NotePropertyValue $true -Force
+    $k | Add-Member -NotePropertyName "CgConfidenceMonitorEnabled" -NotePropertyValue $true -Force
+    $k | Add-Member -NotePropertyName "CgConfidenceMonitorAlwaysOnTop" -NotePropertyValue $true -Force
+    $k | Add-Member -NotePropertyName "ProgramEnabled" -NotePropertyValue $false -Force
+    $k | Add-Member -NotePropertyName "ProgramConfidenceMonitorEnabled" -NotePropertyValue $true -Force
+    $k | Add-Member -NotePropertyName "ProgramConfidenceMonitorAlwaysOnTop" -NotePropertyValue $true -Force
+    $k | Add-Member -NotePropertyName "AuxHallEnabled" -NotePropertyValue $true -Force
+    $k | Add-Member -NotePropertyName "ProgramHideFromTaskbar" -NotePropertyValue $true -Force
+    $k | Add-Member -NotePropertyName "TwitchConfidenceMonitorEnabled" -NotePropertyValue $false -Force
+    Log "Fresh display defaults applied: portal 75%; CG off with hiding + CM staged; Broadcast off with CM/Aux Hall/encoder-hiding staged."
+}
+# Update / repair deliberately leaves every existing display and Broadcast
+# choice untouched; only the installer survey's Right Wall value round-trips.
 
 $sofficeResolved = if (Test-Path $SofficePath) { $SofficePath } else { "" }
 $ffmpegResolved  = if (Test-Path $FfmpegPath)  { $FfmpegPath }  else { "" }
@@ -681,7 +749,7 @@ $AppExe = "$InstallDir\Illumina.exe"
 # The Backend Manager: Kills any existing backend, starts a fresh one hidden,
 # and pops up a friendly native Windows message box telling the volunteer 
 # that the engine is ready and they can now open the portal.
-# Takes a -Silent switch for the Startup folder (no pop-up on boot).
+# Takes a -Silent switch for the logon/update task (no pop-up on boot).
 $backendScript = @'
 param([switch]$Silent)
 Get-Process -Name Illumina -ErrorAction SilentlyContinue | Stop-Process -Force
@@ -702,18 +770,87 @@ if (-not $Silent) {
 $backendScript = $backendScript -replace '__APP__', $AppExe
 Set-Content "$InstallDir\start-backend.ps1" $backendScript
 
-if ($HumanUser -eq $env:USERNAME) {
-    $UserDesktop = [Environment]::GetFolderPath("Desktop")
-    $UserStartup = [Environment]::GetFolderPath("Startup")
+# The application stays unprivileged. Only this fixed, administrator-owned
+# bootstrap runs as SYSTEM; it downloads the trusted release itself and uses a
+# separate interactive, limited task to restart the backend as the AVA account.
+Log "Provisioning secure one-tap software updates..."
+$updaterDir = Join-Path $MachineDir "updater"
+$queueDir = Join-Path $MachineDir "UpdateQueue"
+New-Item -ItemType Directory -Path $updaterDir, $queueDir -Force | Out-Null
+$bootstrapPath = Join-Path $updaterDir "update-windows-bootstrap.ps1"
+$localBootstrap = Join-Path $PSScriptRoot "update-windows-bootstrap.ps1"
+if (Test-Path $localBootstrap) {
+    Copy-Item $localBootstrap $bootstrapPath -Force
 } else {
-    $UserDesktop = "C:\Users\$HumanUser\Desktop"
-    $UserStartup = "C:\Users\$HumanUser\AppData\Roaming\Microsoft\Windows\Start Menu\Programs\Startup"
-    New-Item -ItemType Directory -Path $UserDesktop -Force | Out-Null
-    New-Item -ItemType Directory -Path $UserStartup -Force | Out-Null
+    Invoke-WebRequest -Uri $UpdateBootstrapUrl -OutFile $bootstrapPath -UseBasicParsing
+}
+Unblock-File $bootstrapPath -ErrorAction SilentlyContinue
+$stableBackendScript = Join-Path $updaterDir "start-backend.ps1"
+Set-Content $stableBackendScript $backendScript
+icacls $updaterDir /inheritance:r /grant:r "SYSTEM:(OI)(CI)F" "Administrators:(OI)(CI)F" "${HumanUser}:(OI)(CI)RX" | Out-Null
+icacls $queueDir /inheritance:r /grant:r "SYSTEM:(OI)(CI)F" "Administrators:(OI)(CI)F" "${HumanUser}:(OI)(CI)M" | Out-Null
+
+$PsExe = "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe"
+$updateAction = New-ScheduledTaskAction -Execute $PsExe `
+    -Argument "-ExecutionPolicy Bypass -WindowStyle Hidden -File `"$bootstrapPath`""
+$updatePrincipal = New-ScheduledTaskPrincipal -UserId "SYSTEM" -LogonType ServiceAccount -RunLevel Highest
+$updateSettings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries `
+    -MultipleInstances IgnoreNew -ExecutionTimeLimit (New-TimeSpan -Hours 1)
+New-ScheduledTask -Action $updateAction -Principal $updatePrincipal -Settings $updateSettings `
+    -Description "Downloads and installs the trusted Illumina release requested by the operator." |
+    Register-ScheduledTask -TaskName $UpdateTaskName -Force | Out-Null
+
+$portalTarget = if ($ChromeExe) { $ChromeExe } else { "$env:SystemRoot\explorer.exe" }
+$portalArguments = if ($ChromeExe) { "--app=$PortalUrl" } else { $PortalUrl }
+$backendAction = New-ScheduledTaskAction -Execute $PsExe `
+    -Argument "-ExecutionPolicy Bypass -WindowStyle Hidden -File `"$stableBackendScript`" -Silent"
+$backendPrincipal = New-ScheduledTaskPrincipal -UserId $HumanUser -LogonType Interactive -RunLevel Limited
+$backendTrigger = New-ScheduledTaskTrigger -AtLogOn -User $HumanUser
+$backendSettings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries `
+    -MultipleInstances IgnoreNew -ExecutionTimeLimit ([TimeSpan]::Zero)
+New-ScheduledTask -Action $backendAction -Trigger $backendTrigger -Principal $backendPrincipal -Settings $backendSettings `
+    -Description "Starts the Illumina backend as the ordinary interactive AVA account at sign-in and after updates." |
+    Register-ScheduledTask -TaskName $BackendTaskName -Force | Out-Null
+
+if ($useAvaUser) {
+    $portalAction = New-ScheduledTaskAction -Execute $portalTarget -Argument $portalArguments
+    $portalTrigger = New-ScheduledTaskTrigger -AtLogOn -User $HumanUser
+    New-ScheduledTask -Action $portalAction -Trigger $portalTrigger -Principal $backendPrincipal -Settings $backendSettings `
+        -Description "Opens Illumina Portal when the dedicated AVA account signs in." |
+        Register-ScheduledTask -TaskName $PortalTaskName -Force | Out-Null
+} else {
+    Unregister-ScheduledTask -TaskName $PortalTaskName -Confirm:$false -ErrorAction SilentlyContinue
 }
 
-# Clean up old shortcuts
-$spots = @([Environment]::GetFolderPath("CommonDesktopDirectory"), [Environment]::GetFolderPath("CommonStartup"), $UserDesktop, $UserStartup, "C:\Users\avauser\Desktop", "C:\Users\avauser\AppData\Roaming\Microsoft\Windows\Start Menu\Programs\Startup")
+# Read + execute lets only the chosen runtime account trigger the fixed update
+# task; it cannot change the task action or either administrator-owned script.
+$runtimeSid = (New-Object System.Security.Principal.NTAccount($HumanUser)).Translate([System.Security.Principal.SecurityIdentifier]).Value
+$scheduler = New-Object -ComObject Schedule.Service
+$scheduler.Connect()
+$registeredUpdateTask = $scheduler.GetFolder("\").GetTask($UpdateTaskName)
+$taskSecurity = $registeredUpdateTask.GetSecurityDescriptor(0xF)
+if ($taskSecurity -notmatch "\(A;;(GRGX|0x1200a9);;;$runtimeSid\)") {
+    $registeredUpdateTask.SetSecurityDescriptor($taskSecurity + "(A;;GRGX;;;$runtimeSid)", 0)
+}
+Log "Secure update and automatic backend startup ready; $HumanUser can update without administrator credentials."
+
+# A new account has no initialized profile until its first sign-in. Public
+# Desktop shortcuts work immediately for both AVA and maintenance accounts;
+# native logon tasks replace the old profile-dependent Startup shortcuts.
+$ShortcutDesktop = [Environment]::GetFolderPath("CommonDesktopDirectory")
+New-Item -ItemType Directory -Path $ShortcutDesktop -Force | Out-Null
+$CurrentUserDesktop = [Environment]::GetFolderPath("Desktop")
+$CurrentUserStartup = [Environment]::GetFolderPath("Startup")
+$runtimeProfileRoot = (Get-ItemProperty "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList\$runtimeSid" -ErrorAction SilentlyContinue).ProfileImagePath
+$LegacyRuntimeDesktop = if ($runtimeProfileRoot) { Join-Path $runtimeProfileRoot "Desktop" }
+    elseif ($HumanUser -eq $env:USERNAME) { $CurrentUserDesktop } else { "C:\Users\$HumanUser\Desktop" }
+$LegacyRuntimeStartup = if ($runtimeProfileRoot) { Join-Path $runtimeProfileRoot "AppData\Roaming\Microsoft\Windows\Start Menu\Programs\Startup" }
+    elseif ($HumanUser -eq $env:USERNAME) { $CurrentUserStartup } else { "C:\Users\$HumanUser\AppData\Roaming\Microsoft\Windows\Start Menu\Programs\Startup" }
+
+# Clean up old shortcuts, including those left by profile-dependent installs.
+$spots = @($ShortcutDesktop, [Environment]::GetFolderPath("CommonStartup"), $CurrentUserDesktop, $CurrentUserStartup,
+    $LegacyRuntimeDesktop, $LegacyRuntimeStartup, "C:\Users\avauser\Desktop",
+    "C:\Users\avauser\AppData\Roaming\Microsoft\Windows\Start Menu\Programs\Startup") | Select-Object -Unique
 foreach ($spot in $spots) {
     if (Test-Path $spot) {
         Get-ChildItem $spot -Filter "Illumina*.lnk" -ErrorAction SilentlyContinue | Remove-Item -Force
@@ -722,15 +859,14 @@ foreach ($spot in $spots) {
     }
 }
 
-$Wsh   = New-Object -ComObject WScript.Shell
-$PsExe = "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe"
+$Wsh = New-Object -ComObject WScript.Shell
 
-# 1. The Portal Shortcut (Native Chrome, no PowerShell wrapper) - branded
-# with the Illumina lampstand icon (ships in the zip under wwwroot), visually
-# distinct from the emergency restart shortcut's refresh glyph.
-$portal = $Wsh.CreateShortcut("$UserDesktop\Illumina Portal.lnk")
-$portal.TargetPath   = $ChromeExe
-$portal.Arguments    = "--app=$PortalUrl"
+# 1. The Portal Shortcut (Native Chrome app mode, or the default browser when
+# Chrome is unavailable) - branded with the Illumina lampstand icon.
+$portalShortcutPath = "$ShortcutDesktop\Illumina Portal.lnk"
+$portal = $Wsh.CreateShortcut($portalShortcutPath)
+$portal.TargetPath   = $portalTarget
+$portal.Arguments    = $portalArguments
 $portal.IconLocation = "$InstallDir\wwwroot\favicon.ico"
 $portal.Save()
 
@@ -738,28 +874,25 @@ $portal.Save()
 # name keeps volunteers from clicking it casually - it is the recovery path
 # only, never the everyday launch. (No ⚠ emoji: PowerShell 5.1 reads this
 # BOM-less script as ANSI and mojibakes it - observed on a real install.)
-$restart = $Wsh.CreateShortcut("$UserDesktop\Restart Illumina (only if frozen).lnk")
+$restartShortcutPath = "$ShortcutDesktop\Restart Illumina (only if frozen).lnk"
+$restart = $Wsh.CreateShortcut($restartShortcutPath)
 $restart.TargetPath   = $PsExe
 $restart.Arguments    = "-ExecutionPolicy Bypass -WindowStyle Hidden -File `"$InstallDir\start-backend.ps1`""
 $restart.IconLocation = "shell32.dll,238" # Refresh/Restart icon
 $restart.Save()
 
-# 3. The Auto-Start Shortcut (Runs silently on boot so the engine is always ready)
-$autoStart = $Wsh.CreateShortcut("$UserStartup\Illumina Backend AutoStart.lnk")
-$autoStart.TargetPath = $PsExe
-$autoStart.Arguments  = "-ExecutionPolicy Bypass -WindowStyle Hidden -File `"$InstallDir\start-backend.ps1`" -Silent"
-$autoStart.Save()
-
-if ($useAvaUser) {
-    $portalAutoStart = $Wsh.CreateShortcut("$UserStartup\Illumina Portal AutoStart.lnk")
-    $portalAutoStart.TargetPath = $ChromeExe
-    $portalAutoStart.Arguments = "--app=$PortalUrl"
-    $portalAutoStart.IconLocation = "$InstallDir\wwwroot\favicon.ico"
-    $portalAutoStart.Save()
-    Log "The dedicated AVA account will open Illumina Portal automatically at every sign-in."
+foreach ($shortcutPath in @($portalShortcutPath, $restartShortcutPath)) {
+    if (-not (Test-Path $shortcutPath)) { throw "Illumina could not create the required shortcut '$shortcutPath'." }
+}
+if (-not (Get-ScheduledTask -TaskName $BackendTaskName -ErrorAction SilentlyContinue)) {
+    throw "Illumina could not provision the automatic backend startup task."
+}
+if ($useAvaUser -and -not (Get-ScheduledTask -TaskName $PortalTaskName -ErrorAction SilentlyContinue)) {
+    throw "Illumina could not provision the automatic Portal startup task."
 }
 
-Log "Shortcuts placed for $HumanUser - 'Illumina Portal' (everyday) and 'Restart Illumina (only if frozen)' (recovery)."
+Log "Portal and recovery shortcuts are on the Public Desktop; backend startup is ready for every $HumanUser sign-in."
+if ($useAvaUser) { Log "The dedicated AVA account will also open Illumina Portal automatically at every sign-in." }
 
 # ---------------- [9/9] Network, power, summary -----------------------------
 Log "[9/9] Opening the network doors and keeping the PC awake..."
@@ -778,10 +911,10 @@ Log "Firewall welcomes Illumina (congregation phones and tablets can reach this 
 $portalOpened = $false
 if (-not $useAvaUser) {
     Log "Starting Illumina for $HumanUser and checking the portal..."
-    # Explorer launches the shortcut at the signed-in user's normal privilege
-    # level; invoking the backend directly from this elevated installer would
-    # incorrectly run Illumina as administrator.
-    Start-Process explorer.exe -ArgumentList "`"$UserStartup\Illumina Backend AutoStart.lnk`""
+    # The limited interactive task starts the backend at the signed-in user's
+    # normal privilege level; invoking Illumina directly from this elevated
+    # installer would incorrectly run it as administrator.
+    Start-ScheduledTask -TaskName $BackendTaskName
     for ($attempt = 0; $attempt -lt 40; $attempt++) {
         try {
             $response = Invoke-WebRequest -Uri $PortalUrl -UseBasicParsing -TimeoutSec 2
@@ -793,7 +926,7 @@ if (-not $useAvaUser) {
         Start-Sleep -Seconds 1
     }
     if ($portalOpened) {
-        Start-Process explorer.exe -ArgumentList "`"$UserDesktop\Illumina Portal.lnk`""
+        Start-Process explorer.exe -ArgumentList "`"$portalShortcutPath`""
         Log "Launch check passed - Illumina Portal is open at $PortalUrl."
     } else {
         Write-Warning "  Illumina did not answer at $PortalUrl. Open 'Illumina Portal' after checking AppData/logs."
@@ -802,7 +935,7 @@ if (-not $useAvaUser) {
 
 Write-Host ""
 Write-Host "==================================================" -ForegroundColor Cyan
-Write-Host "   Setup complete - Illumina $($Release.tag_name) is ready!" -ForegroundColor Green
+Write-Host "   Congratulations - Illumina $($Release.tag_name) is ready!" -ForegroundColor Green
 Write-Host "==================================================" -ForegroundColor Cyan
 Write-Host "   AVA PC Account: $HumanUser$(if ($useAvaUser) { ' (dedicated standard account)' } else { ' (this PC''s existing account)' })"
 Write-Host "   Auto sign-in  : $(if ($autoLoginOn) { 'configured' } else { 'off - normal logon screen' })"
@@ -820,17 +953,23 @@ if ($useAvaUser) {
     Write-Host "  Illumina Portal automatically. Your $interactiveUser account remains" -ForegroundColor White
     Write-Host "  available for maintenance; Illumina itself has no separate login." -ForegroundColor White
 } else {
-    Write-Host "  Illumina is running in your current account and the portal $(if ($portalOpened) { 'is now open' } else { 'can be opened from the desktop' })." -ForegroundColor Yellow
+    if ($portalOpened) {
+        Write-Host "  Illumina is running in your current account and the portal is now open." -ForegroundColor Yellow
+    } else {
+        Write-Host "  Illumina is installed; open 'Illumina Portal' from the Public Desktop." -ForegroundColor Yellow
+    }
     Write-Host "  Next time, double-click 'Illumina Portal'. No separate login is needed." -ForegroundColor White
 }
 Write-Host ""
 Add-Type -AssemblyName System.Windows.Forms
 $completionText = if ($useAvaUser) {
-    "Illumina is installed.`n`nRestart this PC to sign into AVA PC and open Illumina Portal automatically.`n`nYour $interactiveUser account remains available for maintenance. Illumina itself has no separate login."
+    "Congratulations! Illumina $($Release.tag_name) is installed, and your dedicated AVA PC account is ready.`n`nSecure local HTTPS, automatic startup, your display and language preferences, and the Portal and recovery shortcuts are all set up.`n`nRestart now to sign into AVA PC and open Illumina automatically. You're one restart away from a calmer, simpler service!"
+} elseif ($portalOpened) {
+    "Congratulations! Illumina $($Release.tag_name) is installed and running.`n`nSecure local HTTPS, automatic startup, your preferences, and the Portal and recovery shortcuts are ready.`n`nIllumina Portal is open now. You're all set - happy presenting!"
 } else {
-    "Illumina is installed and running.`n`n$(if ($portalOpened) { 'Illumina Portal is now open.' } else { 'Open Illumina Portal from the desktop shortcut.' })`n`nIllumina itself has no separate login."
+    "Congratulations! Illumina $($Release.tag_name) is installed, and your preferences and desktop shortcuts are ready.`n`nThe portal has not answered the automatic launch check yet. Open 'Illumina Portal' from the desktop; if it does not respond, use 'Restart Illumina (only if frozen)' and check AppData/logs.`n`nYour administrator account remains available for maintenance."
 }
-[System.Windows.Forms.MessageBox]::Show($completionText, "Illumina setup complete", [System.Windows.Forms.MessageBoxButtons]::OK, [System.Windows.Forms.MessageBoxIcon]::Information) | Out-Null
+[System.Windows.Forms.MessageBox]::Show($completionText, "Welcome to Illumina!", [System.Windows.Forms.MessageBoxButtons]::OK, [System.Windows.Forms.MessageBoxIcon]::Information) | Out-Null
 
 if ($useAvaUser) {
     $ans = Read-Host "  Restart now and open Illumina? [Y/n] (ENTER = Yes)"
