@@ -216,11 +216,11 @@ elif [ -f "/home/$INTERACTIVE_USER/.config/autostart/illumina-backend.desktop" ]
     PREVIOUS_RUNTIME_USER="$INTERACTIVE_USER"
 fi
 
-# Fresh defaults are a one-time deployment action. Changing account type or
-# reinstalling over preserved machine state must not reset operator choices.
+# Fresh defaults depend on actual application/display state, not installer
+# markers. Older uninstallers removed AppData but left runtime-user and
+# current-version behind; those markers contain no display choices to preserve.
 FRESH_INSTALL=true
-if [ -x "$INSTALL_DIR/Illumina" ] || [ -f "$INSTALL_DIR/AppData/AppSettingsOverrides.json" ] \
-    || [ -f "$MACHINE_DIR/current-version" ] || [ -n "$PREVIOUS_RUNTIME_USER" ]; then
+if [ -x "$INSTALL_DIR/Illumina" ] || [ -f "$INSTALL_DIR/AppData/AppSettingsOverrides.json" ]; then
     FRESH_INSTALL=false
 fi
 
@@ -254,7 +254,7 @@ else
     echo ""
     echo "  This choice concerns the Ubuntu sign-in account. Illumina itself has no login."
     while true; do
-        read -p "  Type 1 or 2, then press ENTER (there is no default): " MODE
+        read -p "  Type 1 or 2, then press ENTER: " MODE
         [[ "$MODE" =~ ^[12]$ ]] && break
     done
     USE_AVA_USER=true; [ "$MODE" = "2" ] && USE_AVA_USER=false

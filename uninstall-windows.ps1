@@ -1,7 +1,7 @@
 <#
     Illumina AVA PC Uninstaller - Windows 10/11 (v1.0)
-    Safely removes Illumina, its shortcuts, firewall rules, and local HTTPS certificate.
-    Preserves the 'avauser' account and optionally preserves machine settings.
+    Removes Illumina, its local state, shortcuts, firewall rules, and certificates.
+    Preserves the 'avauser' Windows account and optionally only the GitHub token.
 #>
 $ErrorActionPreference = "Stop"
 
@@ -23,6 +23,12 @@ Write-Host "==================================================" -ForegroundColor
 Write-Host "   Illumina AVA PC Uninstaller                    " -ForegroundColor Cyan
 Write-Host "==================================================" -ForegroundColor Cyan
 Write-Host ""
+Write-Host "  Continuing permanently deletes Illumina's settings, media, slides," -ForegroundColor Yellow
+Write-Host "  recordings, credentials, and other local state. Chrome, LibreOffice," -ForegroundColor Yellow
+Write-Host "  and the Windows avauser account are not removed." -ForegroundColor Yellow
+Write-Host ""
+$keepTokenAnswer = Read-Host "  Keep only the GitHub token for future installations? [Y/n] (ENTER = Yes)"
+$keepToken = ($keepTokenAnswer -notmatch '^[nN]')
 
 # 1. Stop Processes
 Write-Host "==> Stopping Illumina processes..." -ForegroundColor Green
@@ -31,9 +37,15 @@ Get-CimInstance Win32_Process -Filter "Name='chrome.exe'" -ErrorAction SilentlyC
     Where-Object { $_.CommandLine -like '*IlluminaKiosk*' -or $_.CommandLine -like '*Illumina Portal*' -or $_.CommandLine -like '*https://localhost*' } |
     ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
 Start-Sleep -Seconds 2
+Get-ChildItem "C:\Users\*\AppData\Local\Temp\IlluminaKiosk*" -Directory -ErrorAction SilentlyContinue |
+    Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
 
 # 2. Remove Shortcuts (Cleans up v8.0 FINAL and legacy shortcuts)
 Write-Host "==> Removing shortcuts..." -ForegroundColor Green
+$profileSpots = Get-ChildItem "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList" -ErrorAction SilentlyContinue |
+    ForEach-Object { (Get-ItemProperty $_.PSPath -ErrorAction SilentlyContinue).ProfileImagePath } |
+    Where-Object { $_ } |
+    ForEach-Object { @($_, (Join-Path $_ "Desktop"), (Join-Path $_ "AppData\Roaming\Microsoft\Windows\Start Menu\Programs\Startup")) }
 $spots = @(
     [Environment]::GetFolderPath("CommonDesktopDirectory"),
     [Environment]::GetFolderPath("CommonStartup"),
@@ -41,7 +53,7 @@ $spots = @(
     [Environment]::GetFolderPath("Startup"),
     "C:\Users\avauser\Desktop",
     "C:\Users\avauser\AppData\Roaming\Microsoft\Windows\Start Menu\Programs\Startup"
-)
+) + $profileSpots | Select-Object -Unique
 foreach ($spot in $spots) {
     if (Test-Path $spot) {
         # v8.0 FINAL shortcuts
@@ -82,20 +94,22 @@ Unregister-ScheduledTask -TaskName "Illumina Software Update" -Confirm:$false -E
 Unregister-ScheduledTask -TaskName "Illumina Backend" -Confirm:$false -ErrorAction SilentlyContinue
 Unregister-ScheduledTask -TaskName "Illumina Portal" -Confirm:$false -ErrorAction SilentlyContinue
 if (Test-Path $InstallDir) { Remove-Item $InstallDir -Recurse -Force }
-Remove-Item "$MachineDir\updater" -Recurse -Force -ErrorAction SilentlyContinue
-Remove-Item "$MachineDir\UpdateQueue" -Recurse -Force -ErrorAction SilentlyContinue
-
-$keepMachineDir = Read-Host "  Keep machine settings (GitHub token, Google Drive keys, display overrides) for future installs? [Y/n] (ENTER = Yes)"
-if ($keepMachineDir -match '^[nN]') {
-    if (Test-Path $MachineDir) { Remove-Item $MachineDir -Recurse -Force }
-    Write-Host "  Machine settings removed." -ForegroundColor Yellow
-} else {
-    Write-Host "  Machine settings preserved in $MachineDir." -ForegroundColor Cyan
+if (Test-Path $MachineDir) {
+    if ($keepToken) {
+        Get-ChildItem -LiteralPath $MachineDir -Force |
+            Where-Object { $_.Name -ne "github-token" } |
+            Remove-Item -Recurse -Force
+        Write-Host "  All machine state removed except the GitHub token." -ForegroundColor Cyan
+    } else {
+        Remove-Item $MachineDir -Recurse -Force
+        Write-Host "  All Illumina machine state, including the GitHub token, removed." -ForegroundColor Yellow
+    }
 }
 
 Write-Host ""
 Write-Host "==================================================" -ForegroundColor Green
 Write-Host "   Uninstall complete!                            " -ForegroundColor Green
 Write-Host "==================================================" -ForegroundColor Green
+Write-Host "  The next installation will start with fresh Illumina settings."
 Write-Host "  Note: The dedicated 'avauser' account was left intact."
 Write-Host "  You can safely delete it from Windows Settings > Accounts if needed."

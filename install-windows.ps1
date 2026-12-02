@@ -236,14 +236,12 @@ if (Test-Path $runtimeUserFile) {
     $previousRuntimeUser = $interactiveUser
 }
 
-# Fresh defaults are a one-time deployment action, not a consequence of the
-# installer menu choice: changing account type or repairing an old installation
-# must never reset display preferences. Preserved machine state also counts as
-# an existing installation when the program files themselves are absent.
+# Fresh defaults depend on actual application/display state, not installer
+# markers. Older uninstallers removed AppData but left runtime-user and
+# current-version behind; those markers contain no display choices to preserve.
+# An installed app or real overrides still protects repairs and account changes.
 $isFreshInstall = -not ((Test-Path "$InstallDir\Illumina.exe") -or
-    (Test-Path "$InstallDir\AppData\AppSettingsOverrides.json") -or
-    (Test-Path "$MachineDir\current-version") -or
-    (-not [string]::IsNullOrWhiteSpace($previousRuntimeUser)))
+    (Test-Path "$InstallDir\AppData\AppSettingsOverrides.json"))
 
 $updateExistingSetup = $false
 if ((Test-Path "$InstallDir\Illumina.exe") -and $previousRuntimeUser) {
@@ -279,7 +277,7 @@ if ($updateExistingSetup) {
         Write-Host "  (Your current account is already a Standard user, which is suitable for Option 2.)" -ForegroundColor Cyan
     }
     do {
-        $mode = Read-Host "`n  Type 1 or 2, then press ENTER (there is no default)"
+        $mode = Read-Host "`n  Type 1 or 2, then press ENTER"
     } while ($mode -notmatch '^[12]$')
     $useAvaUser = ($mode -eq '1')
 }
@@ -746,16 +744,52 @@ $obj | ConvertTo-Json -Depth 10 | Set-Content $overridesPath -Encoding UTF8
 Log "[8/9] Writing the everyday shortcuts..."
 $AppExe = "$InstallDir\Illumina.exe"
 
-# The Backend Manager: Kills any existing backend, starts a fresh one hidden,
-# and pops up a friendly native Windows message box telling the volunteer 
-# that the engine is ready and they can now open the portal.
-# Takes a -Silent switch for the logon/update task (no pop-up on boot).
+# The Backend Manager: the logon task and emergency Restart shortcut run this
+# exact script. Startup diagnostics are best-effort and never block the app.
 $backendScript = @'
 param([switch]$Silent)
-Get-Process -Name Illumina -ErrorAction SilentlyContinue | Stop-Process -Force
-Start-Sleep -Seconds 1
+$ErrorActionPreference = "Stop"
 $app = "__APP__"
-Start-Process -FilePath $app -WorkingDirectory (Split-Path $app) -WindowStyle Hidden
+$ffmpeg = "__FFMPEG__"
+$startupLog = Join-Path (Split-Path $app) "AppData\logs\backend-startup.log"
+try { New-Item -ItemType Directory -Path (Split-Path $startupLog) -Force | Out-Null } catch { }
+function Write-StartupLog([string]$Message) {
+    try { Add-Content -Path $startupLog -Value "$(Get-Date -Format 'yyyy-MM-dd HH:mm:ss.fff') $Message" -Encoding UTF8 } catch { }
+}
+
+try {
+    Write-StartupLog "Backend start requested$(if ($Silent) { ' by the logon/update task' } else { ' by the recovery shortcut' })."
+    Get-Process -Name Illumina -ErrorAction SilentlyContinue | Stop-Process -Force
+    Start-Sleep -Seconds 1
+    $process = Start-Process -FilePath $app -WorkingDirectory (Split-Path $app) -WindowStyle Hidden -PassThru
+    Start-Sleep -Seconds 2
+    if ($process.HasExited) { throw "Illumina.exe exited during startup with code $($process.ExitCode)." }
+    Write-StartupLog "Illumina.exe started successfully (PID $($process.Id))."
+
+    # Run as the real AVA account so an FFmpeg ACL/security failure is visible
+    # in the same log rather than surfacing later as a camera-detection error.
+    if ($ffmpeg) {
+        try {
+            $ffmpegVersion = & $ffmpeg -version | Select-Object -First 1
+            if ($LASTEXITCODE -ne 0) { throw "ffmpeg -version returned exit code $LASTEXITCODE." }
+            Write-StartupLog "FFmpeg launch check passed: $ffmpegVersion"
+        } catch {
+            Write-StartupLog "WARNING: FFmpeg launch check failed: $($_.Exception.Message) Check its execute ACL and Windows security software; Illumina will continue starting."
+        }
+    }
+} catch {
+    Write-StartupLog "ERROR: Backend start failed: $($_.Exception.Message)"
+    if (-not $Silent) {
+        Add-Type -AssemblyName System.Windows.Forms
+        [System.Windows.Forms.MessageBox]::Show(
+            "Illumina could not start.$([Environment]::NewLine)$([Environment]::NewLine)$($_.Exception.Message)$([Environment]::NewLine)$([Environment]::NewLine)Please check $startupLog",
+            "Illumina startup problem",
+            [System.Windows.Forms.MessageBoxButtons]::OK,
+            [System.Windows.Forms.MessageBoxIcon]::Error
+        ) | Out-Null
+    }
+    throw
+}
 
 if (-not $Silent) {
     Add-Type -AssemblyName System.Windows.Forms
@@ -764,10 +798,11 @@ if (-not $Silent) {
         "Illumina AVA PC",
         [System.Windows.Forms.MessageBoxButtons]::OK,
         [System.Windows.Forms.MessageBoxIcon]::Information
-    )
+    ) | Out-Null
 }
 '@
 $backendScript = $backendScript -replace '__APP__', $AppExe
+$backendScript = $backendScript -replace '__FFMPEG__', $ffmpegResolved
 Set-Content "$InstallDir\start-backend.ps1" $backendScript
 
 # The application stays unprivileged. Only this fixed, administrator-owned
@@ -785,8 +820,6 @@ if (Test-Path $localBootstrap) {
     Invoke-WebRequest -Uri $UpdateBootstrapUrl -OutFile $bootstrapPath -UseBasicParsing
 }
 Unblock-File $bootstrapPath -ErrorAction SilentlyContinue
-$stableBackendScript = Join-Path $updaterDir "start-backend.ps1"
-Set-Content $stableBackendScript $backendScript
 icacls $updaterDir /inheritance:r /grant:r "SYSTEM:(OI)(CI)F" "Administrators:(OI)(CI)F" "${HumanUser}:(OI)(CI)RX" | Out-Null
 icacls $queueDir /inheritance:r /grant:r "SYSTEM:(OI)(CI)F" "Administrators:(OI)(CI)F" "${HumanUser}:(OI)(CI)M" | Out-Null
 
@@ -803,10 +836,11 @@ New-ScheduledTask -Action $updateAction -Principal $updatePrincipal -Settings $u
 $portalTarget = if ($ChromeExe) { $ChromeExe } else { "$env:SystemRoot\explorer.exe" }
 $portalArguments = if ($ChromeExe) { "--app=$PortalUrl" } else { $PortalUrl }
 $backendAction = New-ScheduledTaskAction -Execute $PsExe `
-    -Argument "-ExecutionPolicy Bypass -WindowStyle Hidden -File `"$stableBackendScript`" -Silent"
+    -Argument "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$InstallDir\start-backend.ps1`" -Silent"
 $backendPrincipal = New-ScheduledTaskPrincipal -UserId $HumanUser -LogonType Interactive -RunLevel Limited
 $backendTrigger = New-ScheduledTaskTrigger -AtLogOn -User $HumanUser
-$backendSettings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries `
+$backendSettings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable `
+    -RestartCount 3 -RestartInterval (New-TimeSpan -Minutes 1) `
     -MultipleInstances IgnoreNew -ExecutionTimeLimit ([TimeSpan]::Zero)
 New-ScheduledTask -Action $backendAction -Trigger $backendTrigger -Principal $backendPrincipal -Settings $backendSettings `
     -Description "Starts the Illumina backend as the ordinary interactive AVA account at sign-in and after updates." |
@@ -815,7 +849,9 @@ New-ScheduledTask -Action $backendAction -Trigger $backendTrigger -Principal $ba
 if ($useAvaUser) {
     $portalAction = New-ScheduledTaskAction -Execute $portalTarget -Argument $portalArguments
     $portalTrigger = New-ScheduledTaskTrigger -AtLogOn -User $HumanUser
-    New-ScheduledTask -Action $portalAction -Trigger $portalTrigger -Principal $backendPrincipal -Settings $backendSettings `
+    $portalSettings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries `
+        -MultipleInstances IgnoreNew -ExecutionTimeLimit ([TimeSpan]::Zero)
+    New-ScheduledTask -Action $portalAction -Trigger $portalTrigger -Principal $backendPrincipal -Settings $portalSettings `
         -Description "Opens Illumina Portal when the dedicated AVA account signs in." |
         Register-ScheduledTask -TaskName $PortalTaskName -Force | Out-Null
 } else {
@@ -877,18 +913,29 @@ $portal.Save()
 $restartShortcutPath = "$ShortcutDesktop\Restart Illumina (only if frozen).lnk"
 $restart = $Wsh.CreateShortcut($restartShortcutPath)
 $restart.TargetPath   = $PsExe
-$restart.Arguments    = "-ExecutionPolicy Bypass -WindowStyle Hidden -File `"$InstallDir\start-backend.ps1`""
+$restart.Arguments    = "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$InstallDir\start-backend.ps1`""
 $restart.IconLocation = "shell32.dll,238" # Refresh/Restart icon
 $restart.Save()
 
 foreach ($shortcutPath in @($portalShortcutPath, $restartShortcutPath)) {
     if (-not (Test-Path $shortcutPath)) { throw "Illumina could not create the required shortcut '$shortcutPath'." }
 }
-if (-not (Get-ScheduledTask -TaskName $BackendTaskName -ErrorAction SilentlyContinue)) {
-    throw "Illumina could not provision the automatic backend startup task."
+$registeredBackendTask = Get-ScheduledTask -TaskName $BackendTaskName -ErrorAction SilentlyContinue
+if (-not $registeredBackendTask -or $registeredBackendTask.Triggers.Count -eq 0 -or
+    $registeredBackendTask.Actions[0].Execute -ne $PsExe -or
+    $registeredBackendTask.Actions[0].Arguments -notlike "*$InstallDir\start-backend.ps1*" -or
+    $registeredBackendTask.Principal.LogonType -ne "Interactive" -or
+    $registeredBackendTask.Principal.RunLevel -ne "Limited") {
+    throw "Illumina could not verify the automatic backend task's action, logon trigger, and limited interactive account."
 }
-if ($useAvaUser -and -not (Get-ScheduledTask -TaskName $PortalTaskName -ErrorAction SilentlyContinue)) {
-    throw "Illumina could not provision the automatic Portal startup task."
+if ($useAvaUser) {
+    $registeredPortalTask = Get-ScheduledTask -TaskName $PortalTaskName -ErrorAction SilentlyContinue
+    if (-not $registeredPortalTask -or $registeredPortalTask.Triggers.Count -eq 0 -or
+        $registeredPortalTask.Actions[0].Execute -ne $portalTarget -or
+        $registeredPortalTask.Principal.LogonType -ne "Interactive" -or
+        $registeredPortalTask.Principal.RunLevel -ne "Limited") {
+        throw "Illumina could not verify the automatic Portal task's action, logon trigger, and limited interactive account."
+    }
 }
 
 Log "Portal and recovery shortcuts are on the Public Desktop; backend startup is ready for every $HumanUser sign-in."
