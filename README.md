@@ -40,7 +40,7 @@ Illumina is the central hub of your live production environment, coordinating di
 * **Placement:** keep PTZ cameras on the same local subnet as the AVA PC for low-latency preset recall and live tally.
 
 ### Network Requirements
-* **Local subnet (port 80, HTTP):** congregation phones (QR overlay + `/view` page), pulpit tablets (`/tablet`), PTZ control, Novastar API, and Home Assistant — no internet required for any of them. The app auto-detects the PC's live LAN address, so the congregation QR works from day one and keeps working even if the router reassigns it.
+* **Local subnet (port 80, HTTP):** congregation phones (QR overlay + `/view` page), pulpit tablets (`/tablet`), PTZ control, Novastar API, and Home Assistant — no internet required for any of them. Ethernet (RJ45) and Wi-Fi both work; the app prefers a connected Ethernet interface, falls back to Wi-Fi, and logs an error if neither supplies a usable private LAN address. The QR keeps following DHCP address changes, or Settings can pin an address explicitly.
 * **Localhost only (port 443, HTTPS):** the operator portal is served securely on this PC alone.
 * **Internet access:** Google Drive slide sync, YouTube/Twitch streaming, and one-tap updates.
 
@@ -165,11 +165,11 @@ On Windows, the updater validates and stages the new release before Illumina clo
 ## 🛡️ Architecture & Security Posture
 
 * **Principle of Least Privilege:** In kiosk mode the app runs under a strictly confined standard account, protecting the OS from accidental changes.
-* **Automated Dependency Provisioning:** Chrome, LibreOffice, and FFmpeg are detected and installed automatically — no hunting for downloads.
+* **Automated Dependency Provisioning:** Chrome, LibreOffice, and FFmpeg are detected and installed automatically — no hunting for downloads. Windows also unblocks FFmpeg, grants the runtime account execute permission, and checks the binary during setup and every backend start.
 * **Native Content Security:** Media assets and libraries are secured with native OS permissions (Windows ACLs / Linux POSIX), isolated from other user profiles.
 * **Closed-Source Delivery:** Endpoints receive only compiled, production-ready binaries; source code never touches the AVA PC.
 * **Automated Cryptography:** A private, machine-local HTTPS certificate is generated and trusted automatically (including Chrome's own certificate store on Linux) — encrypted local traffic with no external CA and no browser warnings.
-* **Minimal Network Surface:** HTTPS stays on localhost; the only inbound LAN traffic is plain HTTP for congregation phones and tablets, admitted by a single program-scoped firewall rule (Windows) or port-80 rule (Ubuntu).
+* **Minimal Network Surface:** HTTPS stays on localhost; the only inbound LAN traffic is plain HTTP for congregation phones and tablets, admitted by a single program-scoped firewall rule validated for all Windows network profiles, or a port-80 rule on Ubuntu.
 
 ---
 

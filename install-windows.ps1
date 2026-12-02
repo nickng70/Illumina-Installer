@@ -22,9 +22,9 @@
     - Binding contract per AGENTS.md: HTTPS localhost-only + HTTP on all
       interfaces for congregation phones; one PROGRAM firewall rule for
       Illumina.exe covers every port the app binds. The congregation QR
-      address is AUTO-DETECTED by the app at runtime (physical LAN NIC,
-      gateway preferred) - no IP is stamped here anymore, so a DHCP
-      reassignment never breaks the QR code; Settings can pin it
+      address is AUTO-DETECTED by the app at runtime (RJ45 Ethernet first,
+      then Wi-Fi) - no IP is stamped here anymore, so a DHCP reassignment
+      never breaks the QR code; Settings can pin it
     - Clean [1]/[2] AVA PC account menu; surgical process handling
     - Content folders permission-locked and hidden quietly
     - Simplified, bulletproof desktop shortcuts (Native Chrome portal +
@@ -185,6 +185,7 @@ else {
     try {
         New-Item -ItemType Directory -Path "C:\ffmpeg" -Force | Out-Null
         Invoke-WebRequest -Uri "https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip" -OutFile $ffmpegZip -UseBasicParsing
+        Unblock-File -Path $ffmpegZip
         Expand-Archive -Path $ffmpegZip -DestinationPath $ffmpegOut -Force
         $found = Get-ChildItem $ffmpegOut -Recurse -Filter "ffmpeg.exe" | Select-Object -First 1
         if ($found) { Move-Item $found.FullName $FfmpegPath -Force; Log "FFmpeg installed to C:\ffmpeg." }
@@ -406,6 +407,27 @@ Set-Content $runtimeUserFile $HumanUser
 if (Test-Path $TokenFile) {
     icacls $TokenFile /grant "${HumanUser}:R" | Out-Null
     Log "Granted read access to the GitHub token for $HumanUser (in-app update checks)."
+}
+
+# Moving a downloaded executable out of an administrator's temp directory can
+# retain an ACL that excludes the AVA runtime account. Grant only the required
+# read/execute right on this one file, including on repairs where FFmpeg was
+# already present. The generated backend script repeats this launch check as
+# the real limited runtime account on every start.
+if (Test-Path $FfmpegPath) {
+    Unblock-File -Path $FfmpegPath
+    icacls $FfmpegPath /grant "${HumanUser}:(RX)" | Out-Null
+    if ($LASTEXITCODE -ne 0) {
+        Write-Warning "  Could not grant $HumanUser permission to execute FFmpeg. Recording and device detection may be unavailable."
+    } else {
+        try {
+            $ffmpegVersion = & $FfmpegPath -version | Select-Object -First 1
+            if ($LASTEXITCODE -ne 0) { throw "ffmpeg -version returned exit code $LASTEXITCODE." }
+            Log "FFmpeg is unblocked, executable by $HumanUser, and passed its launch check."
+        } catch {
+            Write-Warning "  Windows blocked the FFmpeg launch check: $($_.Exception.Message) Check C:\ffmpeg\ffmpeg.exe in Windows Security or other security software. Illumina setup will continue, and the runtime account will retry the check at startup."
+        }
+    }
 }
 
 # ---------------- [6/9] App files + content folders -------------------------
@@ -950,10 +972,17 @@ Log "[9/9] Opening the network doors and keeping the PC awake..."
 Remove-NetFirewallRule -DisplayName "Illumina Web App"      -ErrorAction SilentlyContinue
 Remove-NetFirewallRule -DisplayName "Illumina Phones HTTP" -ErrorAction SilentlyContinue
 Remove-NetFirewallRule -DisplayName "Illumina App"         -ErrorAction SilentlyContinue
-New-NetFirewallRule -DisplayName "Illumina App" -Direction Inbound -Program $AppExe -Protocol TCP -Action Allow | Out-Null
+$firewallRule = New-NetFirewallRule -DisplayName "Illumina App" -Direction Inbound -Program $AppExe -Protocol TCP -Action Allow -Profile Any -Enabled True
+$firewallApp = $firewallRule | Get-NetFirewallApplicationFilter
+$firewallPort = $firewallRule | Get-NetFirewallPortFilter
+if ([string]$firewallRule.Enabled -ne "True" -or [string]$firewallRule.Action -ne "Allow" -or
+    [string]$firewallRule.Direction -ne "Inbound" -or [string]$firewallRule.Profile -ne "Any" -or
+    $firewallApp.Program -ne $AppExe -or [string]$firewallPort.Protocol -ne "TCP") {
+    throw "Illumina could not verify its inbound firewall rule. Check Windows Firewall or third-party security software before using phones or tablets."
+}
 powercfg /change standby-timeout-ac 0 | Out-Null
 powercfg /change monitor-timeout-ac 0 | Out-Null
-Log "Firewall welcomes Illumina (congregation phones and tablets can reach this PC); sleep is disabled."
+Log "Verified the firewall welcome for Illumina on Ethernet and Wi-Fi; sleep is disabled."
 
 $portalOpened = $false
 if (-not $useAvaUser) {
