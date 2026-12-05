@@ -421,11 +421,12 @@ if (Test-Path $FfmpegPath) {
         Write-Warning "  Could not grant $HumanUser permission to execute FFmpeg. Recording and device detection may be unavailable."
     } else {
         try {
-            $ffmpegVersion = & $FfmpegPath -version | Select-Object -First 1
+            $ffmpegOutput = & $FfmpegPath -version 2>&1
             if ($LASTEXITCODE -ne 0) { throw "ffmpeg -version returned exit code $LASTEXITCODE." }
+            $ffmpegVersion = $ffmpegOutput | Select-Object -First 1
             Log "FFmpeg is unblocked, executable by $HumanUser, and passed its launch check."
         } catch {
-            Write-Warning "  Windows blocked the FFmpeg launch check: $($_.Exception.Message) Check C:\ffmpeg\ffmpeg.exe in Windows Security or other security software. Illumina setup will continue, and the runtime account will retry the check at startup."
+            Write-Warning "  The initial FFmpeg setup check did not complete: $($_.Exception.Message) Illumina setup will continue, and the runtime account will retry automatically at startup. If that check also fails, review C:\ffmpeg\ffmpeg.exe in Windows Security or other security software."
         }
     }
 }
@@ -1039,7 +1040,7 @@ if ($useAvaUser) {
 Write-Host ""
 Add-Type -AssemblyName System.Windows.Forms
 $completionText = if ($useAvaUser) {
-    "Congratulations! Illumina $($Release.tag_name) is installed, and your dedicated AVA PC account is ready.`n`nSecure local HTTPS, automatic startup, your display and language preferences, and the Portal and recovery shortcuts are all set up.`n`nRestart now to sign into AVA PC and open Illumina automatically. You're one restart away from a calmer, simpler service!"
+    "Congratulations! Illumina $($Release.tag_name) is installed, and your dedicated AVA PC account is ready.`n`nSecure local HTTPS, automatic startup, your display and language preferences, and the Portal and recovery shortcuts are all set up.`n`nRestart now to sign into your AVA PC account and launch Illumina automatically. Your brand-new Illumina experience is just one restart away!"
 } elseif ($portalOpened) {
     "Congratulations! Illumina $($Release.tag_name) is installed and running.`n`nSecure local HTTPS, automatic startup, your preferences, and the Portal and recovery shortcuts are ready.`n`nIllumina Portal is open now. You're all set - happy presenting!"
 } else {

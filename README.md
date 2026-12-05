@@ -40,7 +40,7 @@ Illumina is the central hub of your live production environment, coordinating di
 * **Placement:** keep PTZ cameras on the same local subnet as the AVA PC for low-latency preset recall and live tally.
 
 ### Network Requirements
-* **Local subnet (port 80, HTTP):** congregation phones (QR overlay + `/view` page), pulpit tablets (`/tablet`), PTZ control, Novastar API, and Home Assistant — no internet required for any of them. Ethernet (RJ45) and Wi-Fi both work; the app prefers a connected Ethernet interface, falls back to Wi-Fi, and logs an error if neither supplies a usable private LAN address. The QR keeps following DHCP address changes, or Settings can pin an address explicitly.
+* **Local subnet (port 80, HTTP):** congregation phones (QR overlay + `/view` page), pulpit tablets (`/tablet`), PTZ control, Novastar API, and Home Assistant — no internet required for any of them. Ethernet (RJ45) and Wi-Fi both work; the app prefers a connected Ethernet interface, falls back to Wi-Fi, and logs an error if neither supplies a usable private LAN address. The QR keeps following DHCP address changes, or Settings can pin an address explicitly. Members use the same Wi-Fi and, if their phone asks, allow Nearby Devices (Android) or Local Network access (iOS) for their browser.
 * **Localhost only (port 443, HTTPS):** the operator portal is served securely on this PC alone.
 * **Internet access:** Google Drive slide sync, YouTube/Twitch streaming, and one-tap updates.
 

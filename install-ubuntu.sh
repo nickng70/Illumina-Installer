@@ -887,7 +887,7 @@ echo ""
 INTERACTIVE_UID=$(id -u "$INTERACTIVE_USER")
 if [ -S "/run/user/$INTERACTIVE_UID/bus" ]; then
     if [ "$USE_AVA_USER" = true ]; then
-        COMPLETION_TEXT="Congratulations! Illumina $TAG_NAME is installed, and your dedicated AVA PC account is ready.\n\nSecure local HTTPS, automatic startup, your display and language preferences, and the Portal and recovery shortcuts are all set up.\n\nRestart now to sign into AVA PC and open Illumina automatically. You're one restart away from a calmer, simpler service!"
+        COMPLETION_TEXT="Congratulations! Illumina $TAG_NAME is installed, and your dedicated AVA PC account is ready.\n\nSecure local HTTPS, automatic startup, your display and language preferences, and the Portal and recovery shortcuts are all set up.\n\nRestart now to sign into your AVA PC account and launch Illumina automatically. Your brand-new Illumina experience is just one restart away!"
     elif [ "$NATIVE_GNOME_WAYLAND" = true ]; then
         COMPLETION_TEXT="Congratulations! Illumina $TAG_NAME is installed and running.\n\nSecure local HTTPS, automatic startup, your preferences, and the Portal and recovery shortcuts are ready.\n\nRestart once to load the GNOME window helper, then open Illumina Portal from the taskbar. You're almost there!"
     else
