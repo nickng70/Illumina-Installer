@@ -52,6 +52,7 @@ $UpdateTaskName = "Illumina Software Update"
 $BackendTaskName = "Illumina Backend"
 $PortalTaskName = "Illumina Portal"
 $UpdateBootstrapUrl = "https://raw.githubusercontent.com/nickng70/Illumina-Installer/main/update-windows-bootstrap.ps1"
+$AccountPictureUrl = "https://raw.githubusercontent.com/nickng70/Illumina-Installer/main/assets/ava-account.png"
 # ----------------------------------------------------------------------------
 
 function Log($m) { Write-Host "`n==> $m" -ForegroundColor Green }
@@ -333,6 +334,49 @@ function Set-AutoLogin([string]$user, [string]$pass) {
 function Clear-AutoLogin {
     Set-ItemProperty $Winlogon "AutoAdminLogon"  "0" -Type String
     Set-ItemProperty $Winlogon "DefaultPassword" ""  -Type String
+}
+function Set-AvaAccountPicture([string]$Sid, [string]$SourcePath) {
+    Add-Type -AssemblyName System.Drawing
+    $source = [System.Drawing.Image]::FromFile($SourcePath)
+    try {
+        $pictureDir = Join-Path $env:PUBLIC "AccountPictures\$Sid"
+        New-Item -ItemType Directory -Path $pictureDir -Force | Out-Null
+        $pictureSetId = [Guid]::NewGuid().ToString("N")
+        $pictures = @{}
+        foreach ($size in @(32, 40, 48, 64, 96, 192, 208, 240, 448)) {
+            $bitmap = [System.Drawing.Bitmap]::new($size, $size, [System.Drawing.Imaging.PixelFormat]::Format32bppArgb)
+            try {
+                $graphics = [System.Drawing.Graphics]::FromImage($bitmap)
+                try {
+                    $graphics.CompositingMode = [System.Drawing.Drawing2D.CompositingMode]::SourceCopy
+                    $graphics.CompositingQuality = [System.Drawing.Drawing2D.CompositingQuality]::HighQuality
+                    $graphics.InterpolationMode = [System.Drawing.Drawing2D.InterpolationMode]::HighQualityBicubic
+                    $graphics.SmoothingMode = [System.Drawing.Drawing2D.SmoothingMode]::HighQuality
+                    $graphics.PixelOffsetMode = [System.Drawing.Drawing2D.PixelOffsetMode]::HighQuality
+                    $graphics.Clear([System.Drawing.Color]::Transparent)
+                    $graphics.DrawImage($source, [System.Drawing.Rectangle]::new(0, 0, $size, $size),
+                        0, 0, $source.Width, $source.Height, [System.Drawing.GraphicsUnit]::Pixel)
+                } finally {
+                    $graphics.Dispose()
+                }
+                $path = Join-Path $pictureDir "$pictureSetId-Image$size.png"
+                $bitmap.Save($path, [System.Drawing.Imaging.ImageFormat]::Png)
+                $pictures["Image$size"] = $path
+            } finally {
+                $bitmap.Dispose()
+            }
+        }
+
+        # LocalAccounts has no picture cmdlet; this is the per-SID store that
+        # Windows itself populates when an account picture is chosen in Settings.
+        $pictureKey = "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\AccountPicture\Users\$Sid"
+        New-Item -Path $pictureKey -Force | Out-Null
+        foreach ($entry in $pictures.GetEnumerator()) {
+            New-ItemProperty -Path $pictureKey -Name $entry.Key -Value $entry.Value -PropertyType String -Force | Out-Null
+        }
+    } finally {
+        $source.Dispose()
+    }
 }
 
 $autoLoginOn = $false
@@ -892,6 +936,22 @@ if ($taskSecurity -notmatch "\(A;;(GRGX|0x1200a9);;;$runtimeSid\)") {
     $registeredUpdateTask.SetSecurityDescriptor($taskSecurity + "(A;;GRGX;;;$runtimeSid)", 0)
 }
 Log "Secure update and automatic backend startup ready; $HumanUser can update without administrator credentials."
+
+if ($useAvaUser) {
+    try {
+        $localAccountPicture = Join-Path $PSScriptRoot "assets\ava-account.png"
+        $accountPicture = Join-Path $MachineDir "ava-account.png"
+        if (Test-Path $localAccountPicture) {
+            Copy-Item $localAccountPicture $accountPicture -Force
+        } elseif (-not (Test-Path $accountPicture)) {
+            Invoke-WebRequest -Uri $AccountPictureUrl -OutFile $accountPicture -UseBasicParsing
+        }
+        Set-AvaAccountPicture $runtimeSid $accountPicture
+        Log "Branded AVA PC account picture applied."
+    } catch {
+        Write-Warning "  The AVA PC account picture could not be applied; setup will continue with the Windows default. $($_.Exception.Message)"
+    }
+}
 
 # A new account has no initialized profile until its first sign-in. Public
 # Desktop shortcuts work immediately for both AVA and maintenance accounts;
