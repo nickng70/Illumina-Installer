@@ -27,6 +27,7 @@
       never breaks the QR code; Settings can pin it
     - Clean [1]/[2] AVA PC account menu; surgical process handling
     - Content folders permission-locked and hidden quietly
+    - Redacted stage/warning/error logs under ProgramData (never a raw transcript)
     - Simplified, bulletproof desktop shortcuts (Native Chrome portal +
       Backend manager with friendly UI prompts)
     - Human-facing labels use "Display" and "Sabbath"; internal config keys
@@ -55,7 +56,36 @@ $UpdateBootstrapUrl = "https://raw.githubusercontent.com/nickng70/Illumina-Insta
 $AccountPictureUrl = "https://raw.githubusercontent.com/nickng70/Illumina-Installer/main/assets/ava-account.png"
 # ----------------------------------------------------------------------------
 
-function Log($m) { Write-Host "`n==> $m" -ForegroundColor Green }
+# Structured file logging deliberately avoids Start-Transcript: setup asks for
+# GitHub tokens and Windows passwords, and a raw console transcript could retain
+# those answers. Only explicit stage/warning/error messages reach this file.
+$script:InstallLog = Join-Path $MachineDir ("logs\install-" + (Get-Date -Format "yyyyMMdd-HHmmss") + ".log")
+$script:InstallLogInitialized = $false
+function Write-InstallLog([string]$Level, [string]$Message) {
+    try {
+        New-Item -ItemType Directory -Path (Split-Path $script:InstallLog) -Force | Out-Null
+        if (-not $script:InstallLogInitialized) {
+            Get-ChildItem (Split-Path $script:InstallLog) -Filter "install-*.log" -ErrorAction SilentlyContinue |
+                Sort-Object LastWriteTime -Descending | Select-Object -Skip 10 |
+                Remove-Item -Force -ErrorAction SilentlyContinue
+            $script:InstallLogInitialized = $true
+        }
+        Add-Content -Path $script:InstallLog -Value "$(Get-Date -Format 'yyyy-MM-dd HH:mm:ss.fff') [$Level] $Message" -Encoding UTF8
+    } catch { }
+}
+function Log($m) {
+    Write-InstallLog "INFO" $m
+    Write-Host "`n==> $m" -ForegroundColor Green
+}
+function Install-Warning($m) {
+    Write-InstallLog "WARNING" $m
+    Write-Warning $m
+}
+trap {
+    Write-InstallLog "ERROR" "$($_.Exception.GetType().FullName): $($_.Exception.Message)"
+    if ($_.ScriptStackTrace) { Write-InstallLog "ERROR" $_.ScriptStackTrace }
+    break
+}
 
 # Rotating "Did you know?" tips, shown before each long download/install so
 # the wait doubles as a tour of what Menu->Settings can do later.
@@ -174,8 +204,8 @@ else {
     Show-Tip
     if (Get-Command winget -ErrorAction SilentlyContinue) {
         winget install --id TheDocumentFoundation.LibreOffice -e --accept-source-agreements --accept-package-agreements --silent | Out-Null
-        if (Test-Path $SofficePath) { Log "LibreOffice installed." } else { Write-Warning "  LibreOffice install could not be verified - install it manually if slides must convert." }
-    } else { Write-Warning "  winget not available on this PC - please install LibreOffice manually after setup." }
+        if (Test-Path $SofficePath) { Log "LibreOffice installed." } else { Install-Warning "  LibreOffice install could not be verified - install it manually if slides must convert." }
+    } else { Install-Warning "  winget not available on this PC - please install LibreOffice manually after setup." }
 }
 
 if (Test-Path $FfmpegPath) { Log "FFmpeg already present." }
@@ -190,7 +220,7 @@ else {
         Expand-Archive -Path $ffmpegZip -DestinationPath $ffmpegOut -Force
         $found = Get-ChildItem $ffmpegOut -Recurse -Filter "ffmpeg.exe" | Select-Object -First 1
         if ($found) { Move-Item $found.FullName $FfmpegPath -Force; Log "FFmpeg installed to C:\ffmpeg." }
-    } catch { Write-Warning "  FFmpeg download failed - place ffmpeg.exe in C:\ffmpeg manually if broadcasting is needed." }
+    } catch { Install-Warning "  FFmpeg download failed - place ffmpeg.exe in C:\ffmpeg manually if broadcasting is needed." }
     finally { Remove-Item $ffmpegZip, $ffmpegOut -Recurse -Force -ErrorAction SilentlyContinue }
 }
 
@@ -203,7 +233,7 @@ if (-not $ChromeExe) {
         $ChromeExe = Resolve-Chrome
     }
 }
-if ($ChromeExe) { Log "Chrome ready at $ChromeExe" } else { Write-Warning "  Chrome could not be installed - the portal will fall back to the default browser." }
+if ($ChromeExe) { Log "Chrome ready at $ChromeExe" } else { Install-Warning "  Chrome could not be installed - the portal will fall back to the default browser." }
 
 # ---------------- [4/9] Pause previous session ------------------------------
 Log "[4/9] Pausing any running Illumina session..."
@@ -462,7 +492,7 @@ if (Test-Path $FfmpegPath) {
     Unblock-File -Path $FfmpegPath
     icacls $FfmpegPath /grant "${HumanUser}:(RX)" | Out-Null
     if ($LASTEXITCODE -ne 0) {
-        Write-Warning "  Could not grant $HumanUser permission to execute FFmpeg. Recording and device detection may be unavailable."
+        Install-Warning "  Could not grant $HumanUser permission to execute FFmpeg. Recording and device detection may be unavailable."
     } else {
         try {
             $ffmpegOutput = & $FfmpegPath -version 2>&1
@@ -470,7 +500,7 @@ if (Test-Path $FfmpegPath) {
             $ffmpegVersion = $ffmpegOutput | Select-Object -First 1
             Log "FFmpeg is unblocked, executable by $HumanUser, and passed its launch check."
         } catch {
-            Write-Warning "  The initial FFmpeg setup check did not complete: $($_.Exception.Message) Illumina setup will continue, and the runtime account will retry automatically at startup. If that check also fails, review C:\ffmpeg\ffmpeg.exe in Windows Security or other security software."
+            Install-Warning "  The initial FFmpeg setup check did not complete: $($_.Exception.Message) Illumina setup will continue, and the runtime account will retry automatically at startup. If that check also fails, review C:\ffmpeg\ffmpeg.exe in Windows Security or other security software."
         }
     }
 }
@@ -621,7 +651,7 @@ if ($currentCftVersion.Trim() -ne $CftVersion) {
         Move-Item "$cftStage\unpacked\chrome-win64" "$InstallDir\browser" -Force
         Set-Content "$InstallDir\browser\version.txt" $CftVersion
     } catch {
-        Write-Warning "  The managed Broadcast browser could not be downloaded/verified; normal Chrome will be used instead. $_"
+        Install-Warning "  The managed Broadcast browser could not be downloaded/verified; normal Chrome will be used instead. $_"
     } finally {
         Remove-Item $cftStage -Recurse -Force -ErrorAction SilentlyContinue
     }
@@ -745,10 +775,10 @@ try {
         icacls $keyFile /grant "*S-1-5-32-545:(R)" | Out-Null
         Log "Certificate private key readable by local users (key-file ACL asserted)."
     } else {
-        Write-Warning "  Private key file for '$uniqueName' not found in the machine key store - if the portal shows ERR_CONNECTION_CLOSED, grant 'Users' Read on it manually."
+        Install-Warning "  Private key file for '$uniqueName' not found in the machine key store - if the portal shows ERR_CONNECTION_CLOSED, grant 'Users' Read on it manually."
     }
 } catch {
-    Write-Warning "  Could not adjust the certificate key ACL: $_"
+    Install-Warning "  Could not adjust the certificate key ACL: $_"
 }
 
 if (Test-Path $overridesPath) { $obj = Get-Content $overridesPath -Raw | ConvertFrom-Json }
@@ -983,7 +1013,7 @@ if ($useAvaUser) {
         Set-AvaAccountPicture $runtimeSid $accountPicture
         Log "Branded AVA PC account picture applied."
     } catch {
-        Write-Warning "  The AVA PC account picture could not be applied; setup will continue with the Windows default. $($_.Exception.Message)"
+        Install-Warning "  The AVA PC account picture could not be applied; setup will continue with the Windows default. $($_.Exception.Message)"
     }
 }
 
@@ -1100,7 +1130,7 @@ if (-not $useAvaUser) {
         Start-Process explorer.exe -ArgumentList "`"$portalShortcutPath`""
         Log "Launch check passed - Illumina Portal is open at $PortalUrl."
     } else {
-        Write-Warning "  Illumina did not answer at $PortalUrl. Open 'Illumina Portal' after checking AppData/logs."
+        Install-Warning "  Illumina did not answer at $PortalUrl. Open 'Illumina Portal' after checking AppData/logs."
     }
 }
 
@@ -1131,6 +1161,7 @@ if ($useAvaUser) {
     }
     Write-Host "  Next time, double-click 'Illumina Portal'. No separate login is needed." -ForegroundColor White
 }
+Log "Installer log saved at $script:InstallLog"
 Write-Host ""
 Add-Type -AssemblyName System.Windows.Forms
 $completionText = if ($useAvaUser) {
