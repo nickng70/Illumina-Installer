@@ -13,9 +13,9 @@
       overrides layer (AppData/AppSettingsOverrides.json) - the factory
       appsettings.json is never touched
     - Updates preserve machine state: AppData (settings + secrets),
-      MediaContent, SlideContent, Recordings and any customized
-      Data/Localization strings survive a re-install; the app and the
-      Bible/hymn corpus refresh from the new build
+      MediaContent, SlideContent, Recordings and operator-managed lists.
+      Caption customizations migrate to AppData overrides; factory captions
+      and the Bible/hymn corpus refresh from the new build
     - Creates + trusts a private 100-year machine certificate and asserts
       the private-key ACL via the key FILE's ACL (works on Windows
       PowerShell 5.1, prevents ERR_CONNECTION_CLOSED)
@@ -511,6 +511,37 @@ function Merge-PreservedJson([string]$ShippedPath, [string]$PreservedPath) {
     }
 }
 
+# Converts a legacy fixed-key catalog into delta-only machine overrides. Values
+# matching the newly shipped factory caption need no override; existing AppData
+# overrides (already restored) win over imported legacy values.
+function ConvertTo-LocalizationOverride([string]$ShippedPath, [string]$PreservedPath, [string]$OverridePath) {
+    try {
+        $shippedObj = Get-Content $ShippedPath -Raw -Encoding UTF8 | ConvertFrom-Json
+        $preservedObj = Get-Content $PreservedPath -Raw -Encoding UTF8 | ConvertFrom-Json
+        $overrideObj = if (Test-Path $OverridePath) {
+            Get-Content $OverridePath -Raw -Encoding UTF8 | ConvertFrom-Json
+        } else { [PSCustomObject]@{} }
+        $legacyApplicationPaths = @("Application Paths")
+        foreach ($prop in $preservedObj.PSObject.Properties) {
+            $factoryProp = $shippedObj.PSObject.Properties[$prop.Name]
+            $matchesFactory = $null -ne $factoryProp -and [string]$factoryProp.Value -eq [string]$prop.Value
+            $isKnownLegacyFactory = $prop.Name -eq "Settings.Tab.ApplicationPaths" -and $legacyApplicationPaths -contains [string]$prop.Value
+            $alreadyOverridden = $null -ne $overrideObj.PSObject.Properties[$prop.Name]
+            if (-not $matchesFactory -and -not $isKnownLegacyFactory -and -not $alreadyOverridden) {
+                $overrideObj | Add-Member -NotePropertyName $prop.Name -NotePropertyValue $prop.Value -Force
+            }
+        }
+        if ($overrideObj.PSObject.Properties.Count -gt 0) {
+            New-Item -ItemType Directory -Path (Split-Path $OverridePath) -Force | Out-Null
+            $temp = "$OverridePath.tmp"
+            ($overrideObj | ConvertTo-Json -Depth 20) | Set-Content $temp -Encoding UTF8
+            Move-Item $temp $OverridePath -Force
+        }
+    } catch {
+        Log "Could not migrate legacy localization file '$PreservedPath': $_"
+    }
+}
+
 # Move the machine's state aside before wiping, restore it after the new
 # build lands. AppData holds every machine setting + secret (overrides,
 # operator form, kiosk geometry); MediaContent/SlideContent/Recordings are
@@ -546,14 +577,17 @@ foreach ($item in @("AppData", "MediaContent", "SlideContent", "Recordings")) {
     }
 }
 if (Test-Path "$Preserve\Data\Localization") {
-    # Per-key merge, NOT a wholesale restore: a release may add UI strings,
-    # and a wholesale restore would strand the UI on "[key]" placeholders for
-    # every new feature (observed at v0.4). The new build's file is the base;
-    # the church's customized values win key-by-key. Array files
-    # (PresetTitles/EventTitles) and unparsable files take the church's copy.
+    # Fixed-key caption catalogs become delta-only AppData overrides so future
+    # factory renames reach uncustomized installations. Ordered list files keep
+    # their whole-list preservation; newly shipped factory keys always survive.
     Get-ChildItem "$Preserve\Data\Localization" -Recurse -Filter *.json | ForEach-Object {
         $rel = $_.FullName.Substring((Join-Path $Preserve "Data\Localization").Length + 1)
-        Merge-PreservedJson (Join-Path "$InstallDir\Data\Localization" $rel) $_.FullName
+        $shippedPath = Join-Path "$InstallDir\Data\Localization" $rel
+        if ($rel -like "OperatorUiStrings\*" -or $rel -like "DisplayStrings\*") {
+            ConvertTo-LocalizationOverride $shippedPath $_.FullName (Join-Path "$InstallDir\AppData\Localization" $rel)
+        } else {
+            Merge-PreservedJson $shippedPath $_.FullName
+        }
     }
 }
 Remove-Item $Preserve -Recurse -Force -ErrorAction SilentlyContinue

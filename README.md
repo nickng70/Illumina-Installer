@@ -1,6 +1,6 @@
 # Illumina AVA PC Deployment Guide
 
-Welcome, and thank you for helping your church bring **Illumina** to life. Illumina is the next generation of TJC Church Presenter, built for True Jesus Church. To Church Presenter, thank you for more than 20 wonderful years of service. Illumina carries that story forward as a single operational hub for services, media, streaming, recording, and archives. 
+Welcome, and thank you for helping your church bring **Illumina** to life. Illumina is the next generation of TJC Church Presenter, built for True Jesus Church. To TJC Church Presenter, thank you for more than 20 wonderful years of service. Illumina carries that story forward as a single operational hub for services, media, streaming, recording, and archives.
 
 > 💡 *Illumina is built with Blazor and .NET, giving us a modern, web-based foundation that is easier to maintain, update, and extend. It runs on both Windows and Linux, and its browser-based interface works on iOS and Android devices too, so the whole congregation can follow along from any device.*
 
@@ -10,11 +10,19 @@ This guide will turn a standard Windows or Ubuntu PC into a dedicated, self-heal
 
 ## ✨ What awaits you
 
-* **Displays that follow the operator.** Open the portal and every screen comes to life in position; close it and the room settles quietly to rest. If a window ever crashes, it relaunches itself within seconds, often before anyone notices.
-* **Automatic display detection on first run.** The first time Illumina launches, it maps your monitors to the correct display roles for you. Connect a projector, and Illumina finds its place.
-* **A congregation QR code that never goes stale.** Members scan it once and can follow along on their phones. The address is detected live from the AVA PC, so changing your router will never break the link.
-* **One-tap updates, right in the app.** *Menu → Check for Updates* brings new features, hymns, and Bible text to every AVA PC. The library updates without needing a restart.
-* **Broadcast-grade streaming.** Stream to YouTube and Twitch with a scene-based production deck, PTZ camera control, and an overflow-hall feed, all from one calm, familiar interface.
+Step into a calmer, more confident way to serve. Illumina brings the familiarity of TJC Church Presenter together with thoughtful new workflows, so every volunteer can focus less on operating technology and more on serving people, leading worship, and sharing the Word.
+
+* **Everything you already love, beautifully connected.** Prepare service details in one familiar place, navigate Bible passages with ease, lead hymn singing and Holy Communion, and share Prayer and Announcement slides without juggling separate tools.
+* **Intelligent flow at your fingertips.** Purposeful **Next** buttons guide the operator or speaker naturally through verses, stanzas, and slides. Fewer searches and fewer awkward pauses mean a smoother, more confident service for everyone.
+* **The congregation, included from every seat.** A quick scan of the live Congregation QR lets members follow along on their own phones—including reading the Bible in their chosen language. It is an especially warm welcome for members who appreciate a clearer, closer view.
+* **A pulpit console that feels made for the moment.** Dedicated pulpit tablets start directly into a calm, full-screen experience for speakers and interpreters, with flowing navigation, annotations, and practical display and recovery controls. The technology quietly supports the message instead of competing for attention.
+* **A welcome that feels personal.** Greet overseas members and friends with a beautiful Welcome poster that helps every guest feel seen, expected, and at home from the moment they arrive.
+* **Your room, working together.** Coordinate Tapo smart plugs, the LED video wall, and PTZ cameras to automate everyday workflows, recall the right shot at the right time, and keep the room ready for worship.
+* **Displays that follow the operator—and recover themselves.** Open the portal and your screens come to life in position; close it and the room settles quietly to rest. First-run display detection finds each monitor's role, and crashed windows relaunch automatically, often before anyone notices.
+* **Broadcast-grade production without the complexity.** Stream to YouTube and Twitch with a scene-based production deck, PTZ control, and an overflow-hall feed, all from the same familiar interface.
+* **Simple updates and real people to help.** *Menu → Check for Updates* keeps Illumina software, hymns, and Bible text current, while **Tell Illumina** gives you a direct way to report issues and share feedback with the team. You are never left to figure things out alone.
+
+Whether this is your first time behind the AV desk or your hundredth service, Illumina gives you the confidence to create a welcoming, polished, and meaningful worship experience. Your next service is waiting—let's make it shine.
 
 ---
 

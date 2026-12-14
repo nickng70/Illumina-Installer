@@ -17,9 +17,9 @@
 # - Imports the machine certificate into Chrome's NSS database as well as
 #   the system CA store (Chrome ignores the system store on Linux)
 # - Updates preserve machine state: AppData (settings + secrets),
-#   MediaContent, SlideContent, Recordings and any customized
-#   Data/Localization strings survive a re-install; the app and the
-#   Bible/hymn corpus refresh from the new build
+#   MediaContent, SlideContent, Recordings and operator-managed lists.
+#   Caption customizations migrate to AppData overrides; factory captions
+#   and the Bible/hymn corpus refresh from the new build
 # - Grants the AVA PC account read access to the GitHub token for in-app updates
 # - Binding contract per AGENTS.md: HTTPS localhost-only + HTTP on all
 #   interfaces. The congregation QR address is AUTO-DETECTED by the app at
@@ -124,8 +124,8 @@ apt-get update -qq > /dev/null
 # x11-utils (xprop) and x11-xserver-utils (xrandr) feed the X11 backend.
 # libglib2.0-bin supplies gdbus for the native GNOME/Wayland backend.
 # pulseaudio-utils supplies pactl for audio discovery, v4l-utils identifies
-# physical cameras, and Avahi provides NDI's multicast source discovery.
-apt-get install -y -qq curl unzip jq openssl wmctrl zenity libnss3-tools libcap2-bin x11-utils x11-xserver-utils libglib2.0-bin pulseaudio-utils v4l-utils avahi-daemon libavahi-client3 > /dev/null
+# physical cameras, and Avahi provides NDI discovery plus pulpit DNS-SD advertising.
+apt-get install -y -qq curl unzip jq openssl wmctrl zenity libnss3-tools libcap2-bin x11-utils x11-xserver-utils libglib2.0-bin pulseaudio-utils v4l-utils avahi-daemon avahi-utils libavahi-client3 > /dev/null
 systemctl enable --now avahi-daemon > /dev/null 2>&1 || true
 # curl is NOT preinstalled on a fresh Ubuntu - and neither are some of the
 # others on minimal installs. Verify the essentials actually landed rather
@@ -339,6 +339,28 @@ fi
 echo -e "\n==> [6/9] Installing Illumina and preparing its content folders..."
 show_tip
 
+migrate_localization_catalog() {
+    local shipped="$1" old="$2" override="$3" existing_json
+    existing_json=$(mktemp)
+    if [ -f "$override" ]; then cp "$override" "$existing_json"; else echo '{}' > "$existing_json"; fi
+    mkdir -p "$(dirname "$override")"
+    if jq -s '
+        .[0] as $shipped | .[1] as $old | .[2] as $existing |
+        reduce ($old | keys_unsorted[]) as $key ($existing;
+            if ($shipped[$key] == $old[$key])
+               or ($key == "Settings.Tab.ApplicationPaths" and
+                   (["Application Paths", "应用程序路径", "應用程式路徑", "Jalur Aplikasi", "Laluan Aplikasi"] | index($old[$key]) != null))
+               or ($existing | has($key))
+            then . else .[$key] = $old[$key] end)
+    ' "$shipped" "$old" "$existing_json" > "$override.tmp" 2>/dev/null; then
+        if [ "$(jq -r 'length' "$override.tmp")" -gt 0 ]; then mv "$override.tmp" "$override"; else rm -f "$override.tmp"; fi
+    else
+        rm -f "$override.tmp"
+        echo "  Could not migrate legacy localization file '$old'." >&2
+    fi
+    rm -f "$existing_json"
+}
+
 # Move the machine's state aside before wiping, restore it after the new
 # build lands. AppData holds every machine setting + secret (overrides,
 # operator form, kiosk geometry); MediaContent/SlideContent/Recordings are
@@ -401,24 +423,28 @@ for ITEM in AppData MediaContent SlideContent Recordings; do
     fi
 done
 if [ -d "$PRESERVE/Data/Localization" ]; then
-    # Per-key merge, NOT a wholesale restore: a release may add UI strings,
-    # and a wholesale restore strands the UI on "[key]" placeholders for
-    # every new feature (observed at v0.4). The new build's file is the base;
-    # the church's customized values win key-by-key. Array files
-    # (PresetTitles/EventTitles) and unparsable files take the church's copy.
+    # Fixed-key catalogs become delta-only AppData overrides. Ordered lists
+    # retain whole-list preservation, and new factory keys always survive.
     while IFS= read -r P_FILE; do
         REL="${P_FILE#"$PRESERVE"/Data/Localization/}"
         DEST="$INSTALL_DIR/Data/Localization/$REL"
         mkdir -p "$(dirname "$DEST")"
-        if [ -f "$DEST" ] \
-            && [ "$(jq -r 'type' "$DEST" 2>/dev/null)" = "object" ] \
-            && [ "$(jq -r 'type' "$P_FILE" 2>/dev/null)" = "object" ] \
-            && jq -s '.[0] * .[1]' "$DEST" "$P_FILE" > "$DEST.merged" 2>/dev/null; then
-            mv "$DEST.merged" "$DEST"
-        else
-            rm -f "$DEST.merged"
-            cp "$P_FILE" "$DEST"
-        fi
+        case "$REL" in
+            OperatorUiStrings/*|DisplayStrings/*)
+                migrate_localization_catalog "$DEST" "$P_FILE" "$INSTALL_DIR/AppData/Localization/$REL"
+                ;;
+            *)
+                if [ -f "$DEST" ] \
+                    && [ "$(jq -r 'type' "$DEST" 2>/dev/null)" = "object" ] \
+                    && [ "$(jq -r 'type' "$P_FILE" 2>/dev/null)" = "object" ] \
+                    && jq -s '.[0] * .[1]' "$DEST" "$P_FILE" > "$DEST.merged" 2>/dev/null; then
+                    mv "$DEST.merged" "$DEST"
+                else
+                    rm -f "$DEST.merged"
+                    cp "$P_FILE" "$DEST"
+                fi
+                ;;
+        esac
     done < <(find "$PRESERVE/Data/Localization" -type f -name '*.json')
 fi
 rm -rf "$PRESERVE"
