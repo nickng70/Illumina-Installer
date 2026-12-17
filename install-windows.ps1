@@ -1105,6 +1105,18 @@ if ([string]$firewallRule.Enabled -ne "True" -or [string]$firewallRule.Action -n
     $firewallApp.Program -ne $AppExe -or [string]$firewallPort.Protocol -ne "TCP") {
     throw "Illumina could not verify its inbound firewall rule. Check Windows Firewall or third-party security software before using phones or tablets."
 }
+# Live Interpretation's HTTPS listener is covered by the Illumina.exe rule
+# above. LiveKit's control API remains loopback-only; only its WebRTC media
+# transports need inbound rules, scoped to the bundled executable itself.
+$liveKitExe = Join-Path $InstallDir "Runtime\LiveKit\win-x64\livekit-server.exe"
+Remove-NetFirewallRule -DisplayName "Illumina Interpretation TCP" -ErrorAction SilentlyContinue
+Remove-NetFirewallRule -DisplayName "Illumina Interpretation UDP" -ErrorAction SilentlyContinue
+if (Test-Path $liveKitExe) {
+    New-NetFirewallRule -DisplayName "Illumina Interpretation TCP" -Direction Inbound -Program $liveKitExe -Protocol TCP -LocalPort 7881 -Action Allow -Profile Any -Enabled True | Out-Null
+    New-NetFirewallRule -DisplayName "Illumina Interpretation UDP" -Direction Inbound -Program $liveKitExe -Protocol UDP -LocalPort 7882 -Action Allow -Profile Any -Enabled True | Out-Null
+} else {
+    Install-Warning "The bundled Live Interpretation engine is absent; ordinary Illumina functions remain available. Restore the current release before enabling interpretation."
+}
 powercfg /change standby-timeout-ac 0 | Out-Null
 powercfg /change monitor-timeout-ac 0 | Out-Null
 Log "Verified the firewall welcome for Illumina on Ethernet and Wi-Fi; sleep is disabled."

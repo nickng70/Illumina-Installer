@@ -72,6 +72,8 @@ Write-Host "==> Removing firewall rules..." -ForegroundColor Green
 Remove-NetFirewallRule -DisplayName "Illumina App" -ErrorAction SilentlyContinue
 Remove-NetFirewallRule -DisplayName "Illumina Web App" -ErrorAction SilentlyContinue
 Remove-NetFirewallRule -DisplayName "Illumina Phones HTTP" -ErrorAction SilentlyContinue
+Remove-NetFirewallRule -DisplayName "Illumina Interpretation TCP" -ErrorAction SilentlyContinue
+Remove-NetFirewallRule -DisplayName "Illumina Interpretation UDP" -ErrorAction SilentlyContinue
 
 # 4. Remove Certificates (Cleans up v8.0 and legacy "Kiosk" certs)
 Write-Host "==> Removing HTTPS certificates..." -ForegroundColor Green

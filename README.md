@@ -1,6 +1,6 @@
 # Illumina AVA PC Deployment Guide
 
-Welcome, and thank you for helping your church bring **Illumina** to life. Illumina is the next generation of TJC Church Presenter, built for True Jesus Church. To TJC Church Presenter, thank you for more than 20 wonderful years of service. Illumina carries that story forward as a single operational hub for services, media, streaming, recording, and archives.
+Welcome, and thank you for helping your church bring **Illumina** to life. Illumina is the next generation of TJC Church Presenter, developed for True Jesus Church. To Church Presenter, thank you for more than 20 wonderful years of service. Illumina carries that story forward, embracing the latest web technologies to bring together services, media, streaming, recording, live interpretation, congregation engagement, and archives in one integrated operational hub. Built on a modern, flexible foundation, Illumina is also easier to maintain, update, and extend for the years ahead.
 
 > 💡 *Illumina is built with Blazor and .NET, giving us a modern, web-based foundation that is easier to maintain, update, and extend. It runs on both Windows and Linux, and its browser-based interface works on iOS and Android devices too, so the whole congregation can follow along from any device.*
 
@@ -12,9 +12,10 @@ This guide will turn a standard Windows or Ubuntu PC into a dedicated, self-heal
 
 Step into a calmer, more confident way to serve. Illumina brings the familiarity of TJC Church Presenter together with thoughtful new workflows, so every volunteer can focus less on operating technology and more on serving people, leading worship, and sharing the Word.
 
-* **Everything you already love, beautifully connected.** Prepare service details in one familiar place, navigate Bible passages with ease, lead hymn singing and Holy Communion, and share Prayer and Announcement slides without juggling separate tools.
+* **Everything you already love, beautifully refreshed and connected.** Enjoy a more modern, polished, and consistent display design, alongside familiar workflows for preparing service details, navigating Bible passages, leading hymn singing and Holy Communion, and sharing Prayer and Announcement slides, all from one integrated platform.
 * **Intelligent flow at your fingertips.** Purposeful **Next** buttons guide the operator or speaker naturally through verses, stanzas, and slides. Fewer searches and fewer awkward pauses mean a smoother, more confident service for everyone.
 * **The congregation, included from every seat.** A quick scan of the live Congregation QR lets members follow along on their own phones—including reading the Bible in their chosen language. It is an especially warm welcome for members who appreciate a clearer, closer view.
+* **Live interpretation, right in their earbuds.** An interpreter in another room hears the private pulpit mix and speaks into a phone headset; members simply tap a live language on `/view` and listen through their own earbuds. Custom languages and dialects—from Bahasa Indonesia to Hakka, Hokkien, Burmese, and Tamil—need no special receivers or separate media-server installation. Interpreters can reuse their private QR for every service, pair from Settings, or scan a secure one-use wall QR for the operator-configured duration. Clear mute, reconnect, listener-count, and handover controls keep the AVA operator confidently in charge.
 * **A pulpit console that feels made for the moment.** Dedicated pulpit tablets start directly into a calm, full-screen experience for speakers and interpreters, with flowing navigation, annotations, and practical display and recovery controls. The technology quietly supports the message instead of competing for attention.
 * **A welcome that feels personal.** Greet overseas members and friends with a beautiful Welcome poster that helps every guest feel seen, expected, and at home from the moment they arrive.
 * **Your room, working together.** Coordinate Tapo smart plugs, the LED video wall, and PTZ cameras to automate everyday workflows, recall the right shot at the right time, and keep the church hall ready for worship.
@@ -50,6 +51,7 @@ Illumina is the central hub of your live production environment, coordinating di
 ### Network Requirements
 * **Local subnet (port 80, HTTP):** congregation phones (QR overlay + `/view` page), pulpit tablets (`/tablet`), PTZ control, Novastar API, and Home Assistant — no internet required for any of them. Ethernet (RJ45) and Wi-Fi both work; the app prefers a connected Ethernet interface, falls back to Wi-Fi, and logs an error if neither supplies a usable private LAN address. The QR keeps following DHCP address changes, or Settings can pin an address explicitly. Members use the same Wi-Fi and, if their phone asks, allow Nearby Devices (Android) or Local Network access (iOS) for their browser.
 * **Localhost only (port 443, HTTPS):** the operator portal is served securely on this PC alone.
+* **Optional Live Interpretation:** interpreter phones use private-CA HTTPS on port **8443/TCP** and low-latency WebRTC media on **7881/TCP + 7882/UDP**. The bundled LiveKit management API stays on localhost. Only interpreter phones install the private certificate and allow microphone access; members listen on the ordinary `/view` page without certificate, microphone, or camera prompts. Floor audio follows the sermon-recording mixer input by default, with an optional different input for another-room interpreters.
 * **Internet access:** Google Drive slide sync, YouTube/Twitch streaming, and one-tap updates.
 
 ---
@@ -182,8 +184,8 @@ On Windows, the updater validates and stages the new release before Illumina clo
 * **Automated Dependency Provisioning:** Chrome, LibreOffice, and FFmpeg are detected and installed automatically — no hunting for downloads. Windows also unblocks FFmpeg, grants the runtime account execute permission, and checks the binary during setup and every backend start.
 * **Native Content Security:** Media assets and libraries are secured with native OS permissions (Windows ACLs / Linux POSIX), isolated from other user profiles.
 * **Closed-Source Delivery:** Endpoints receive only compiled, production-ready binaries; source code never touches the AVA PC.
-* **Automated Cryptography:** A private, machine-local HTTPS certificate is generated and trusted automatically (including Chrome's own certificate store on Linux) — encrypted local traffic with no external CA and no browser warnings.
-* **Minimal Network Surface:** HTTPS stays on localhost; the only inbound LAN traffic is plain HTTP for congregation phones and tablets, admitted by a single program-scoped firewall rule validated for all Windows network profiles, or a port-80 rule on Ubuntu.
+* **Automated Cryptography:** A private, machine-local HTTPS certificate is generated and trusted automatically on the AVA PC (including Chrome's own certificate store on Linux). Optional Live Interpretation adds a separate private CA whose public certificate is trusted once on interpreter phones only—no public domain is required.
+* **Minimal Network Surface:** The operator portal stays on localhost; ordinary phones and tablets use LAN HTTP through Illumina's program-scoped firewall rule. Optional interpretation adds interpreter HTTPS and two media-transport rules, while LiveKit's management API remains loopback-only.
 
 ---
 

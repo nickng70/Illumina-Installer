@@ -870,6 +870,11 @@ echo -e "\n==> [9/9] Opening the network doors and keeping the PC awake..."
 if command -v ufw &> /dev/null; then
     ufw delete allow 443/tcp > /dev/null 2>&1 || true
     ufw allow 80/tcp > /dev/null
+    # Interpreter microphone pages use the app's private-CA HTTPS listener;
+    # LiveKit's API stays loopback-only and only its media transports open.
+    ufw allow 8443/tcp > /dev/null
+    ufw allow 7881/tcp > /dev/null
+    ufw allow 7882/udp > /dev/null
 fi
 systemctl mask sleep.target suspend.target hibernate.target hybrid-sleep.target > /dev/null 2>&1 || true
 sudo -u "$HUMAN_USER" gsettings set org.gnome.settings-daemon.plugins.power sleep-inactive-ac-type 'nothing' > /dev/null 2>&1 || true

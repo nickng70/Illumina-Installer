@@ -73,6 +73,9 @@ echo -e "\n==> Removing firewall rules..."
 if command -v ufw &> /dev/null; then
     ufw delete allow 443/tcp > /dev/null 2>&1 || true
     ufw delete allow 80/tcp > /dev/null 2>&1 || true
+    ufw delete allow 8443/tcp > /dev/null 2>&1 || true
+    ufw delete allow 7881/tcp > /dev/null 2>&1 || true
+    ufw delete allow 7882/udp > /dev/null 2>&1 || true
 fi
 
 # 4. Remove Certificates (system CA store + Chrome's per-user NSS database)
