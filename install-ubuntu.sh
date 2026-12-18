@@ -729,7 +729,23 @@ fi
 APP="$INSTALL_DIR/Illumina"
 pkill -f "\$APP" || true
 sleep 1
-nohup "\$APP" > /dev/null 2>&1 &
+mkdir -p "$INSTALL_DIR/AppData/logs" "$INSTALL_DIR/AppData/StartupRecovery"
+nohup "\$APP" >> "$INSTALL_DIR/AppData/logs/backend-startup.log" 2>&1 &
+APP_PID=\$!
+sleep 2
+if ! kill -0 "\$APP_PID" 2>/dev/null; then
+    EXIT_CODE=0
+    wait "\$APP_PID" || EXIT_CODE=\$?
+    MARKER="$INSTALL_DIR/AppData/StartupRecovery/pending-startup-failure.json"
+    if [ ! -f "\$MARKER" ] || [ -z "\$(find "\$MARKER" -mmin -1440 -print 2>/dev/null)" ]; then
+        CRASH_ID=\$(cat /proc/sys/kernel/random/uuid)
+        jq -n --arg crashId "\$CRASH_ID" --arg detectedAt "\$(date -u +"%Y-%m-%dT%H:%M:%SZ")" \
+            --argjson exitCode "\$EXIT_CODE" \
+            '{CrashId:\$crashId,DetectedAtUtc:\$detectedAt,ExitCode:\$exitCode,Message:"Illumina exited within two seconds of launch.",SendAttempts:0,LastSendAttemptUtc:null}' \
+            > "\$MARKER.tmp" && mv "\$MARKER.tmp" "\$MARKER"
+        echo "\$(date -u +"%Y-%m-%dT%H:%M:%SZ") Startup failure saved for next successful launch (crash \$CRASH_ID)." >> "$INSTALL_DIR/AppData/logs/backend-startup.log"
+    fi
+fi
 
 if [ "\$1" != "--silent" ]; then
     if command -v zenity > /dev/null 2>&1; then

@@ -33,6 +33,16 @@
     - Human-facing labels use "Display" and "Sabbath"; internal config keys
       keep their legacy names for backwards compatibility
 #>
+# The LocalAccounts module is 64-bit on supported Windows 10/11 systems. A
+# 32-bit elevated shell keeps its elevation when it hands off through Sysnative.
+if (-not [Environment]::Is64BitProcess -and [Environment]::Is64BitOperatingSystem) {
+    $powerShell64 = Join-Path $env:SystemRoot "Sysnative\WindowsPowerShell\v1.0\powershell.exe"
+    if ((Test-Path $powerShell64) -and $PSCommandPath) {
+        Write-Host "Illumina setup is switching to 64-bit Windows PowerShell..." -ForegroundColor Cyan
+        & $powerShell64 -NoProfile -ExecutionPolicy Bypass -File $PSCommandPath @args
+        exit $LASTEXITCODE
+    }
+}
 $ErrorActionPreference = "Stop"
 
 # ----------------------------- CONFIG ---------------------------------------
@@ -55,6 +65,18 @@ $PortalTaskName = "Illumina Portal"
 $UpdateBootstrapUrl = "https://raw.githubusercontent.com/nickng70/Illumina-Installer/main/update-windows-bootstrap.ps1"
 $AccountPictureUrl = "https://raw.githubusercontent.com/nickng70/Illumina-Installer/main/assets/ava-account.png"
 # ----------------------------------------------------------------------------
+
+$PreserveItems = @("AppData", "MediaContent", "SlideContent", "Recordings")
+$StageDir = ""
+$RollbackDir = ""
+$OldAtRollback = $false
+$NewAtInstall = $false
+$PreviousSessionStopped = $false
+$HadPreviousInstallation = $false
+$SetupCompleted = $false
+$PreviousVersion = ""
+$VersionStamped = $false
+$MovedItems = New-Object System.Collections.Generic.List[string]
 
 # Structured file logging deliberately avoids Start-Transcript: setup asks for
 # GitHub tokens and Windows passwords, and a raw console transcript could retain
@@ -81,10 +103,97 @@ function Install-Warning($m) {
     Write-InstallLog "WARNING" $m
     Write-Warning $m
 }
+function Move-MachineState([string]$SourceRoot, [string]$DestinationRoot, [bool]$Track) {
+    foreach ($item in $PreserveItems) {
+        $source = Join-Path $SourceRoot $item
+        if (-not (Test-Path $source)) { continue }
+        $destination = Join-Path $DestinationRoot $item
+        if (Test-Path $destination) { Remove-Item $destination -Recurse -Force }
+        Move-Item $source $destination -Force
+        if ($Track) { $MovedItems.Add($item) }
+    }
+}
+function Restore-MovedState([string]$SourceRoot, [string]$DestinationRoot) {
+    foreach ($item in $MovedItems) {
+        $source = Join-Path $SourceRoot $item
+        if (-not (Test-Path $source)) { continue }
+        $destination = Join-Path $DestinationRoot $item
+        if (Test-Path $destination) { Remove-Item $destination -Recurse -Force }
+        Move-Item $source $destination -Force
+    }
+}
+function Restart-PreviousInstallation {
+    $task = Get-ScheduledTask -TaskName $BackendTaskName -ErrorAction SilentlyContinue
+    if (-not $task) { return $false }
+    Start-ScheduledTask -TaskName $BackendTaskName -ErrorAction Stop
+    $deadline = (Get-Date).AddSeconds(40)
+    while ((Get-Date) -lt $deadline) {
+        try {
+            $response = Invoke-WebRequest -Uri $PortalUrl -UseBasicParsing -TimeoutSec 2
+            if ($response.StatusCode -ge 200 -and $response.StatusCode -lt 400) { return $true }
+        } catch { }
+        Start-Sleep -Seconds 1
+    }
+    return $false
+}
+function Invoke-InstallRecovery($Failure) {
+    Write-InstallLog "ERROR" "$($Failure.Exception.GetType().FullName): $($Failure.Exception.Message)"
+    if ($Failure.ScriptStackTrace) { Write-InstallLog "ERROR" $Failure.ScriptStackTrace }
+    $recoveryMessage = "Illumina setup could not finish. "
+    try {
+        if ($OldAtRollback) {
+            Get-Process -Name Illumina -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+            $stateSource = if ($NewAtInstall) { $InstallDir } else { $StageDir }
+            Restore-MovedState $stateSource $RollbackDir
+            if ($NewAtInstall) {
+                $failedDir = Join-Path (Split-Path $InstallDir -Parent) ("Illumina.failed-" + [Guid]::NewGuid().ToString("N"))
+                Move-Item $InstallDir $failedDir -Force
+                $NewAtInstall = $false
+                Write-InstallLog "ERROR" "Failed new installation retained at $failedDir"
+            }
+            Move-Item $RollbackDir $InstallDir -Force
+            $OldAtRollback = $false
+        } elseif (-not $NewAtInstall -and $StageDir -and $HadPreviousInstallation) {
+            Restore-MovedState $StageDir $InstallDir
+        }
+        if ($VersionStamped) {
+            $versionPath = Join-Path $MachineDir "current-version"
+            if ($PreviousVersion) { Set-Content $versionPath $PreviousVersion -Encoding UTF8 }
+            else { Remove-Item $versionPath -Force -ErrorAction SilentlyContinue }
+            $VersionStamped = $false
+        }
+        if ($HadPreviousInstallation) {
+            $restarted = if ($PreviousSessionStopped) { Restart-PreviousInstallation } else { $true }
+            $recoveryMessage += if ($restarted) {
+                "Your previous installation was restored and restarted successfully. You can continue using Illumina and retry setup later."
+            } else {
+                "Your previous installation and church content were restored. Open 'Illumina Portal' to resume; if it does not respond, use 'Restart Illumina (only if frozen)'."
+            }
+        } else {
+            $recoveryMessage += "No previous installation was replaced. Review the installer log and retry setup."
+        }
+    } catch {
+        Write-InstallLog "ERROR" "AUTOMATIC RECOVERY FAILED: $($_.Exception.Message)"
+        $recoveryMessage = "Illumina setup could not finish, and automatic recovery needs attention. Contact your Illumina support person before replacing or deleting any files."
+    }
+    Write-Host "`n$recoveryMessage" -ForegroundColor Yellow
+    Write-Host "Installer log: $script:InstallLog" -ForegroundColor Cyan
+    try {
+        Add-Type -AssemblyName System.Windows.Forms
+        [System.Windows.Forms.MessageBox]::Show(
+            "$recoveryMessage`n`nInstaller log:`n$script:InstallLog",
+            "Illumina setup recovery",
+            [System.Windows.Forms.MessageBoxButtons]::OK,
+            [System.Windows.Forms.MessageBoxIcon]::Warning) | Out-Null
+    } catch { }
+}
 trap {
-    Write-InstallLog "ERROR" "$($_.Exception.GetType().FullName): $($_.Exception.Message)"
-    if ($_.ScriptStackTrace) { Write-InstallLog "ERROR" $_.ScriptStackTrace }
-    break
+    if ($SetupCompleted) {
+        Write-InstallLog "ERROR" "Post-install step failed: $($_.Exception.Message)"
+        exit 1
+    }
+    Invoke-InstallRecovery $_
+    exit 1
 }
 
 # Rotating "Did you know?" tips, shown before each long download/install so
@@ -150,6 +259,27 @@ if (-not $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administra
     exit 1
 }
 
+$requiredCommands = @(
+    "Get-CimInstance", "Get-LocalUser", "New-LocalUser", "Set-LocalUser",
+    "Get-LocalGroupMember", "Remove-LocalGroupMember", "Get-ScheduledTask", "Start-ScheduledTask"
+)
+$missingCommands = @($requiredCommands | Where-Object { -not (Get-Command $_ -CommandType Cmdlet -ErrorAction SilentlyContinue) })
+if ($missingCommands.Count -gt 0) {
+    $architectureHint = if ([Environment]::Is64BitOperatingSystem) {
+        "Open 'Windows PowerShell (x64)' as administrator and run the same installation command again."
+    } else {
+        "Illumina requires a supported 64-bit Windows 10/11 installation."
+    }
+    $capabilityMessage = "Illumina setup cannot manage Windows accounts in this PowerShell session. $architectureHint Your existing Illumina installation has not been stopped or changed."
+    Write-InstallLog "ERROR" "Missing required cmdlets: $($missingCommands -join ', ')"
+    Write-Host "`n$capabilityMessage" -ForegroundColor Yellow
+    try {
+        Add-Type -AssemblyName System.Windows.Forms
+        [System.Windows.Forms.MessageBox]::Show($capabilityMessage, "Illumina setup needs 64-bit PowerShell", "OK", "Warning") | Out-Null
+    } catch { }
+    exit 1
+}
+
 Write-Host "==================================================" -ForegroundColor Cyan
 Write-Host "   Illumina AVA PC Installer - Windows (v1.0)     " -ForegroundColor Cyan
 Write-Host "   Guided setup for a safe, self-starting AVA PC  " -ForegroundColor Cyan
@@ -191,6 +321,13 @@ if (-not $Asset) { throw "Asset '$AssetName' not found in release $($Release.tag
 $Zip = Join-Path $env:TEMP $AssetName
 Invoke-WebRequest -Uri $Asset.url -Headers @{ Authorization = "Bearer $Token"; Accept = "application/octet-stream" } -OutFile $Zip
 Log "Release $($Release.tag_name) downloaded."
+$StageDir = Join-Path (Split-Path $InstallDir -Parent) ("Illumina.stage-" + [Guid]::NewGuid().ToString("N"))
+New-Item -ItemType Directory -Path $StageDir -Force | Out-Null
+Expand-Archive -Path $Zip -DestinationPath $StageDir -Force
+if (-not (Test-Path (Join-Path $StageDir "Illumina.exe"))) { throw "The downloaded release has no Illumina.exe. The current installation is unchanged." }
+if (-not (Test-Path (Join-Path $StageDir "wwwroot"))) { throw "The downloaded release has no wwwroot folder. The current installation is unchanged." }
+Remove-Item $Zip -Force
+Log "Release extracted and validated; the current installation will remain running until the file swap."
 
 # ---------------- [3/9] Media engines & browser -----------------------------
 Log "[3/9] Provisioning media engines and the display browser..."
@@ -235,16 +372,9 @@ if (-not $ChromeExe) {
 }
 if ($ChromeExe) { Log "Chrome ready at $ChromeExe" } else { Install-Warning "  Chrome could not be installed - the portal will fall back to the default browser." }
 
-# ---------------- [4/9] Pause previous session ------------------------------
-Log "[4/9] Pausing any running Illumina session..."
-Get-Process -Name Illumina -ErrorAction SilentlyContinue | Stop-Process -Force
-Get-CimInstance Win32_Process -Filter "Name='chrome.exe'" -ErrorAction SilentlyContinue |
-    Where-Object { $_.CommandLine -like '*IlluminaKiosk*' } |
-    ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
-Start-Sleep -Seconds 2
-Get-ChildItem "C:\Users\*\AppData\Local\Temp\IlluminaKiosk" -Directory -ErrorAction SilentlyContinue |
-    Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
-Log "Previous session paused - your open browser tabs and files are untouched."
+# ---------------- [4/9] Confirm recovery safeguards -------------------------
+$HadPreviousInstallation = Test-Path (Join-Path $InstallDir "Illumina.exe")
+Log "[4/9] Recovery safeguards ready - the existing Illumina session remains available."
 
 # ---------------- [5/9] AVA PC account & sign-in ----------------------------
 Log "[5/9] Choosing the AVA PC account and sign-in behavior..."
@@ -255,7 +385,7 @@ try {
     $csUser = (Get-CimInstance Win32_ComputerSystem).UserName
     if ($csUser) { $interactiveUser = ($csUser -split '\\')[-1] }
 } catch { }
-$adminNames = @(Get-LocalGroupMember -Group "Administrators" -ErrorAction SilentlyContinue | ForEach-Object { ($_.Name -split '\\')[-1] })
+$adminNames = @(Get-LocalGroupMember -Group "S-1-5-32-544" -ErrorAction SilentlyContinue | ForEach-Object { ($_.Name -split '\\')[-1] })
 $currentUserIsAdmin = ($adminNames -contains $interactiveUser)
 
 $runtimeUserFile = "$MachineDir\runtime-user"
@@ -433,9 +563,9 @@ if ($useAvaUser) {
     } catch {
         throw "Windows could not create or update the 'avauser' account with that password. Check this PC's local password policy and try a stronger password. Details: $($_.Exception.Message)"
     }
-    $isAdminGrp = Get-LocalGroupMember -Group "Administrators" -Member $HumanUser -ErrorAction SilentlyContinue
+    $isAdminGrp = Get-LocalGroupMember -Group "S-1-5-32-544" -Member $HumanUser -ErrorAction SilentlyContinue
     if ($isAdminGrp) {
-        Remove-LocalGroupMember -Group "Administrators" -Member $HumanUser
+        Remove-LocalGroupMember -Group "S-1-5-32-544" -Member $HumanUser
         Log "Confirmed 'avauser' is a standard user (the AVA PC account must not be an admin)."
     } else { Log "Confirmed 'avauser' is a standard user." }
     Set-AutoLogin $HumanUser $PlainPass
@@ -572,57 +702,50 @@ function ConvertTo-LocalizationOverride([string]$ShippedPath, [string]$Preserved
     }
 }
 
-# Move the machine's state aside before wiping, restore it after the new
-# build lands. AppData holds every machine setting + secret (overrides,
-# operator form, kiosk geometry); MediaContent/SlideContent/Recordings are
-# the church's own libraries; Data/Localization keeps any customized UI
-# strings. Everything else under Data (the Bible/hymn corpus) deliberately
-# REFRESHES from the new build so content fixes reach every church.
-$Preserve = Join-Path $env:TEMP ("illumina-preserve-" + [Guid]::NewGuid().ToString("N"))
-New-Item -ItemType Directory -Path $Preserve -Force | Out-Null
-foreach ($item in @("AppData", "MediaContent", "SlideContent", "Recordings")) {
-    $src = Join-Path $InstallDir $item
-    if (Test-Path $src) { Move-Item $src (Join-Path $Preserve $item) -Force }
-}
+# The release has already been extracted and validated. Only now pause the old
+# session and move machine state into the staged build. The previous application
+# remains at RollbackDir until every later setup step succeeds.
+Log "Pausing Illumina for the validated file swap..."
+Get-Process -Name Illumina -ErrorAction SilentlyContinue | Stop-Process -Force
+Get-CimInstance Win32_Process -Filter "Name='chrome.exe'" -ErrorAction SilentlyContinue |
+    Where-Object { $_.CommandLine -like '*IlluminaKiosk*' } |
+    ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+Start-Sleep -Seconds 2
+Get-ChildItem "C:\Users\*\AppData\Local\Temp\IlluminaKiosk" -Directory -ErrorAction SilentlyContinue |
+    Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
+$PreviousSessionStopped = $HadPreviousInstallation
+
+Move-MachineState $InstallDir $StageDir $true
 $legacyUrlPresets = "$InstallDir\Data\ServiceLibrary\StreamingUrlPresets.json"
-$migratedUrlPresets = "$Preserve\AppData\StreamingUrlPresets.json"
+$migratedUrlPresets = "$StageDir\AppData\StreamingUrlPresets.json"
 if ((Test-Path $legacyUrlPresets) -and -not (Test-Path $migratedUrlPresets)) {
-    New-Item -ItemType Directory -Path "$Preserve\AppData" -Force | Out-Null
+    New-Item -ItemType Directory -Path "$StageDir\AppData" -Force | Out-Null
     Copy-Item $legacyUrlPresets $migratedUrlPresets -Force
 }
-if (Test-Path "$InstallDir\Data\Localization") {
-    New-Item -ItemType Directory -Path "$Preserve\Data" -Force | Out-Null
-    Move-Item "$InstallDir\Data\Localization" "$Preserve\Data\Localization" -Force
-}
-if (Test-Path $InstallDir) { Remove-Item $InstallDir -Recurse -Force }
-New-Item -ItemType Directory -Path $InstallDir -Force | Out-Null
-Expand-Archive -Path $Zip -DestinationPath $InstallDir -Force
-Remove-Item $Zip -Force
-foreach ($item in @("AppData", "MediaContent", "SlideContent", "Recordings")) {
-    $saved = Join-Path $Preserve $item
-    if (Test-Path $saved) {
-        $dest = Join-Path $InstallDir $item
-        if (Test-Path $dest) { Remove-Item $dest -Recurse -Force }
-        Move-Item $saved $dest -Force
-    }
-}
-if (Test-Path "$Preserve\Data\Localization") {
+$oldLocalization = "$InstallDir\Data\Localization"
+if (Test-Path $oldLocalization) {
     # Fixed-key caption catalogs become delta-only AppData overrides so future
     # factory renames reach uncustomized installations. Ordered list files keep
     # their whole-list preservation; newly shipped factory keys always survive.
-    Get-ChildItem "$Preserve\Data\Localization" -Recurse -Filter *.json | ForEach-Object {
-        $rel = $_.FullName.Substring((Join-Path $Preserve "Data\Localization").Length + 1)
-        $shippedPath = Join-Path "$InstallDir\Data\Localization" $rel
+    Get-ChildItem $oldLocalization -Recurse -Filter *.json | ForEach-Object {
+        $rel = $_.FullName.Substring($oldLocalization.Length + 1)
+        $shippedPath = Join-Path "$StageDir\Data\Localization" $rel
         if ($rel -like "OperatorUiStrings\*" -or $rel -like "DisplayStrings\*") {
-            ConvertTo-LocalizationOverride $shippedPath $_.FullName (Join-Path "$InstallDir\AppData\Localization" $rel)
+            ConvertTo-LocalizationOverride $shippedPath $_.FullName (Join-Path "$StageDir\AppData\Localization" $rel)
         } else {
             Merge-PreservedJson $shippedPath $_.FullName
         }
     }
 }
-Remove-Item $Preserve -Recurse -Force -ErrorAction SilentlyContinue
+if (Test-Path $InstallDir) {
+    $RollbackDir = Join-Path (Split-Path $InstallDir -Parent) ("Illumina.rollback-" + [Guid]::NewGuid().ToString("N"))
+    Move-Item $InstallDir $RollbackDir -Force
+    $OldAtRollback = $true
+}
+Move-Item $StageDir $InstallDir -Force
+$NewAtInstall = $true
 New-Item -ItemType Directory -Path "$InstallDir\Data" -Force | Out-Null
-Log "Machine state preserved (settings, media, slides, recordings, custom UI strings); app and Bible/hymn corpus refreshed."
+Log "Machine state preserved; new build installed and previous build retained for automatic rollback."
 
 foreach ($w in @("SlideContent", "MediaContent", "AppData", "Recordings")) {
     $p = Join-Path $InstallDir $w
@@ -632,7 +755,10 @@ foreach ($w in @("SlideContent", "MediaContent", "AppData", "Recordings")) {
 icacls "$InstallDir\Data" /inheritance:r /grant:r "SYSTEM:(OI)(CI)F" "Administrators:(OI)(CI)F" "${HumanUser}:(OI)(CI)RX" | Out-Null
 attrib +s +h "$InstallDir\Data" | Out-Null
 Log "Content folders prepared with this machine's recommended permissions."
-Set-Content "$MachineDir\current-version" $Release.tag_name
+$versionPath = Join-Path $MachineDir "current-version"
+if (Test-Path $versionPath) { $PreviousVersion = (Get-Content $versionPath -Raw -Encoding UTF8).Trim() }
+Set-Content $versionPath $Release.tag_name -Encoding UTF8
+$VersionStamped = $true
 
 # Program + Aux use Illumina's managed Chrome for Testing runtime. The pinned
 # hash prevents a corrupted download; explicit installer runs control upgrades.
@@ -887,6 +1013,35 @@ try { New-Item -ItemType Directory -Path (Split-Path $startupLog) -Force | Out-N
 function Write-StartupLog([string]$Message) {
     try { Add-Content -Path $startupLog -Value "$(Get-Date -Format 'yyyy-MM-dd HH:mm:ss.fff') $Message" -Encoding UTF8 } catch { }
 }
+$startupFailureRecorded = $false
+function Write-StartupFailure([int]$ExitCode, [string]$Message) {
+    if ($script:startupFailureRecorded) { return }
+    $script:startupFailureRecorded = $true
+    try {
+        $recoveryDir = Join-Path (Split-Path $app) "AppData\StartupRecovery"
+        New-Item -ItemType Directory -Path $recoveryDir -Force | Out-Null
+        $marker = Join-Path $recoveryDir "pending-startup-failure.json"
+        if (Test-Path $marker) {
+            $existing = Get-Content $marker -Raw -Encoding UTF8 | ConvertFrom-Json
+            if ($existing.ExitCode -eq $ExitCode -and $existing.DetectedAtUtc -and
+                [DateTimeOffset]$existing.DetectedAtUtc -gt [DateTimeOffset]::UtcNow.AddHours(-24)) { return }
+        }
+        $incident = [PSCustomObject]@{
+            CrashId = [Guid]::NewGuid().ToString("D")
+            DetectedAtUtc = [DateTimeOffset]::UtcNow.ToString("o")
+            ExitCode = $ExitCode
+            Message = $Message
+            SendAttempts = 0
+            LastSendAttemptUtc = $null
+        }
+        $temp = "$marker.tmp"
+        $incident | ConvertTo-Json -Depth 4 | Set-Content $temp -Encoding UTF8
+        Move-Item $temp $marker -Force
+        Write-StartupLog "Startup failure saved for the next successful launch (crash $($incident.CrashId))."
+    } catch {
+        Write-StartupLog "WARNING: Could not save the startup recovery marker: $($_.Exception.Message)"
+    }
+}
 
 try {
     Write-StartupLog "Backend start requested$(if ($Silent) { ' by the logon/update task' } else { ' by the recovery shortcut' })."
@@ -894,7 +1049,10 @@ try {
     Start-Sleep -Seconds 1
     $process = Start-Process -FilePath $app -WorkingDirectory (Split-Path $app) -WindowStyle Hidden -PassThru
     Start-Sleep -Seconds 2
-    if ($process.HasExited) { throw "Illumina.exe exited during startup with code $($process.ExitCode)." }
+    if ($process.HasExited) {
+        Write-StartupFailure $process.ExitCode "Illumina.exe exited within two seconds of launch."
+        throw "Illumina.exe exited during startup with code $($process.ExitCode)."
+    }
     Write-StartupLog "Illumina.exe started successfully (PID $($process.Id))."
 
     # Run as the real AVA account so an FFmpeg ACL/security failure is visible
@@ -909,6 +1067,7 @@ try {
         }
     }
 } catch {
+    Write-StartupFailure -1 $_.Exception.Message
     Write-StartupLog "ERROR: Backend start failed: $($_.Exception.Message)"
     if (-not $Silent) {
         Add-Type -AssemblyName System.Windows.Forms
@@ -1184,6 +1343,10 @@ $completionText = if ($useAvaUser) {
     "Congratulations! Illumina $($Release.tag_name) is installed, and your preferences and desktop shortcuts are ready.`n`nThe portal has not answered the automatic launch check yet. Open 'Illumina Portal' from the desktop; if it does not respond, use 'Restart Illumina (only if frozen)' and check AppData/logs.`n`nYour administrator account remains available for maintenance."
 }
 [System.Windows.Forms.MessageBox]::Show($completionText, "Welcome to Illumina!", [System.Windows.Forms.MessageBoxButtons]::OK, [System.Windows.Forms.MessageBoxIcon]::Information) | Out-Null
+
+$SetupCompleted = $true
+if ($RollbackDir -and (Test-Path $RollbackDir)) { Remove-Item $RollbackDir -Recurse -Force -ErrorAction SilentlyContinue }
+if ($StageDir -and (Test-Path $StageDir)) { Remove-Item $StageDir -Recurse -Force -ErrorAction SilentlyContinue }
 
 if ($useAvaUser) {
     $ans = Read-Host "  Restart now and open Illumina? [Y/n] (ENTER = Yes)"
