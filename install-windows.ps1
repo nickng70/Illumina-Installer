@@ -261,21 +261,26 @@ if (-not $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administra
 
 $requiredCommands = @(
     "Get-CimInstance", "Get-LocalUser", "New-LocalUser", "Set-LocalUser",
-    "Get-LocalGroupMember", "Remove-LocalGroupMember", "Get-ScheduledTask", "Start-ScheduledTask"
+    "Get-LocalGroupMember", "Remove-LocalGroupMember", "Get-ScheduledTask", "Start-ScheduledTask",
+    "New-ScheduledTaskAction", "New-ScheduledTaskPrincipal", "New-ScheduledTaskSettingsSet",
+    "New-ScheduledTaskTrigger", "New-ScheduledTask", "Register-ScheduledTask", "Unregister-ScheduledTask"
 )
-$missingCommands = @($requiredCommands | Where-Object { -not (Get-Command $_ -CommandType Cmdlet -ErrorAction SilentlyContinue) })
+# ScheduledTasks is a module of PowerShell functions, not cmdlets. Restricting
+# Get-Command by type falsely rejects a healthy 64-bit Windows installation.
+$missingCommands = @($requiredCommands | Where-Object { -not (Get-Command $_ -ErrorAction SilentlyContinue) })
 if ($missingCommands.Count -gt 0) {
+    $missingText = $missingCommands -join ", "
     $architectureHint = if ([Environment]::Is64BitOperatingSystem) {
-        "Open 'Windows PowerShell (x64)' as administrator and run the same installation command again."
+        "Your PowerShell session is already 64-bit. Repair or enable the Windows PowerShell modules containing these commands, then run setup again."
     } else {
         "Illumina requires a supported 64-bit Windows 10/11 installation."
     }
-    $capabilityMessage = "Illumina setup cannot manage Windows accounts in this PowerShell session. $architectureHint Your existing Illumina installation has not been stopped or changed."
-    Write-InstallLog "ERROR" "Missing required cmdlets: $($missingCommands -join ', ')"
+    $capabilityMessage = "Illumina setup could not find these required Windows commands: $missingText. $architectureHint Your existing Illumina installation has not been stopped or changed."
+    Write-InstallLog "ERROR" "Missing required PowerShell commands: $missingText"
     Write-Host "`n$capabilityMessage" -ForegroundColor Yellow
     try {
         Add-Type -AssemblyName System.Windows.Forms
-        [System.Windows.Forms.MessageBox]::Show($capabilityMessage, "Illumina setup needs 64-bit PowerShell", "OK", "Warning") | Out-Null
+        [System.Windows.Forms.MessageBox]::Show($capabilityMessage, "Illumina setup requirement missing", "OK", "Warning") | Out-Null
     } catch { }
     exit 1
 }
