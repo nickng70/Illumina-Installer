@@ -17,9 +17,10 @@
 # - Imports the machine certificate into Chrome's NSS database as well as
 #   the system CA store (Chrome ignores the system store on Linux)
 # - Updates preserve machine state: AppData (settings + secrets),
-#   MediaContent, SlideContent, Recordings and operator-managed lists.
-#   Caption customizations migrate to AppData overrides; factory captions
-#   and the Bible/hymn corpus refresh from the new build
+#   MediaContent, SlideContent, Recordings, the pinned Broadcast browser,
+#   and operator-managed lists. Caption customizations migrate to AppData
+#   overrides; factory captions and the Bible/hymn corpus refresh from the
+#   new build
 # - Grants the AVA PC account read access to the GitHub token for in-app updates
 # - Binding contract per AGENTS.md: HTTPS localhost-only + HTTP on all
 #   interfaces. The congregation QR address is AUTO-DETECTED by the app at
@@ -365,10 +366,11 @@ migrate_localization_catalog() {
 # build lands. AppData holds every machine setting + secret (overrides,
 # operator form, kiosk geometry); MediaContent/SlideContent/Recordings are
 # the church's own libraries; Data/Localization keeps any customized UI
-# strings. Everything else under Data (the Bible/hymn corpus) deliberately
+# strings. The pinned Broadcast browser is reused when its version still
+# matches. Everything else under Data (the Bible/hymn corpus) deliberately
 # REFRESHES from the new build so content fixes reach every church.
 PRESERVE=$(mktemp -d)
-for ITEM in AppData MediaContent SlideContent Recordings; do
+for ITEM in AppData MediaContent SlideContent Recordings browser; do
     if [ -d "$INSTALL_DIR/$ITEM" ]; then mv "$INSTALL_DIR/$ITEM" "$PRESERVE/$ITEM"; fi
 done
 if [ -f "$INSTALL_DIR/Data/ServiceLibrary/StreamingUrlPresets.json" ] && [ ! -f "$PRESERVE/AppData/StreamingUrlPresets.json" ]; then
@@ -416,7 +418,7 @@ chmod 755 "$INSTALL_DIR"
 # A zip built on Windows carries no Unix exec bits - restore them (harmless if
 # the package already stamped them via entry attributes).
 chmod +x "$INSTALL_DIR/Illumina" 2>/dev/null || true
-for ITEM in AppData MediaContent SlideContent Recordings; do
+for ITEM in AppData MediaContent SlideContent Recordings browser; do
     if [ -d "$PRESERVE/$ITEM" ]; then
         rm -rf "$INSTALL_DIR/$ITEM"
         mv "$PRESERVE/$ITEM" "$INSTALL_DIR/$ITEM"
@@ -449,7 +451,7 @@ if [ -d "$PRESERVE/Data/Localization" ]; then
 fi
 rm -rf "$PRESERVE"
 mkdir -p "$INSTALL_DIR/Data"
-echo "  Machine state preserved (settings, media, slides, recordings, custom UI strings); app and Bible/hymn corpus refreshed."
+echo "  Machine state and managed browser preserved; app and Bible/hymn corpus refreshed."
 
 for W_DIR in SlideContent MediaContent AppData Recordings; do
     mkdir -p "$INSTALL_DIR/$W_DIR"
@@ -464,7 +466,7 @@ echo "$TAG_NAME" > "$MACHINE_DIR/current-version"
 # Program + Aux use Illumina's managed Chrome for Testing runtime. Pin the
 # version and hash so capture behavior is reproducible, and refresh it only
 # through an explicit installer run rather than an unexpected browser update.
-if [ ! -f "$INSTALL_DIR/browser/version.txt" ] || [ "$(cat "$INSTALL_DIR/browser/version.txt" 2>/dev/null)" != "$CFT_VERSION" ]; then
+if [ ! -x "$BROADCAST_CHROME_PATH" ] || [ ! -f "$INSTALL_DIR/browser/version.txt" ] || [ "$(cat "$INSTALL_DIR/browser/version.txt" 2>/dev/null)" != "$CFT_VERSION" ]; then
     echo "  Installing the managed Broadcast browser ($CFT_VERSION)..."
     CFT_STAGE=$(mktemp -d)
     if curl -fSL "$CFT_URL" -o "$CFT_STAGE/browser.zip" \
@@ -480,6 +482,8 @@ if [ ! -f "$INSTALL_DIR/browser/version.txt" ] || [ "$(cat "$INSTALL_DIR/browser
         echo "  WARNING: the managed Broadcast browser could not be downloaded/verified; normal Chrome will be used instead."
     fi
     rm -rf "$CFT_STAGE"
+else
+    echo "  Reusing the managed Broadcast browser ($CFT_VERSION); no download needed."
 fi
 if [ -x "$BROADCAST_CHROME_PATH" ]; then
     echo "  Broadcast browser ready at $BROADCAST_CHROME_PATH"
@@ -931,18 +935,8 @@ else
 fi
 echo ""
 
-INTERACTIVE_UID=$(id -u "$INTERACTIVE_USER")
-if [ -S "/run/user/$INTERACTIVE_UID/bus" ]; then
-    if [ "$USE_AVA_USER" = true ]; then
-        COMPLETION_TEXT="Congratulations! Illumina $TAG_NAME is installed, and your dedicated AVA PC account is ready.\n\nSecure local HTTPS, automatic startup, your display and language preferences, and the Portal and recovery shortcuts are all set up.\n\nRestart now to sign into your AVA PC account and launch Illumina automatically. Your brand-new Illumina experience is just one restart away!"
-    elif [ "$NATIVE_GNOME_WAYLAND" = true ]; then
-        COMPLETION_TEXT="Congratulations! Illumina $TAG_NAME is installed and running.\n\nSecure local HTTPS, automatic startup, your preferences, and the Portal and recovery shortcuts are ready.\n\nRestart once to load the GNOME window helper, then open Illumina Portal from the taskbar. You're almost there!"
-    else
-        COMPLETION_TEXT="Congratulations! Illumina $TAG_NAME is installed and running.\n\nSecure local HTTPS, automatic startup, your preferences, and the Portal and recovery shortcuts are ready.\n\nIllumina Portal is ready. You're all set - happy presenting!"
-    fi
-    sudo -u "$INTERACTIVE_USER" DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/$INTERACTIVE_UID/bus" \
-        zenity --info --title="Welcome to Illumina!" --text="$COMPLETION_TEXT" --width=520 > /dev/null 2>&1 || true
-fi
+# The console already contains the complete handoff. Avoid a success dialog
+# that can sit behind the terminal and make setup appear to hang.
 
 # Remove stale crash reports from earlier failed installations so a kiosk PC
 # never greets its operator with an unrelated crash dialog.

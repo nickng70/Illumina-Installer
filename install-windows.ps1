@@ -13,9 +13,10 @@
       overrides layer (AppData/AppSettingsOverrides.json) - the factory
       appsettings.json is never touched
     - Updates preserve machine state: AppData (settings + secrets),
-      MediaContent, SlideContent, Recordings and operator-managed lists.
-      Caption customizations migrate to AppData overrides; factory captions
-      and the Bible/hymn corpus refresh from the new build
+      MediaContent, SlideContent, Recordings, the pinned Broadcast browser,
+      and operator-managed lists. Caption customizations migrate to AppData
+      overrides; factory captions and the Bible/hymn corpus refresh from the
+      new build
     - Creates + trusts a private 100-year machine certificate and asserts
       the private-key ACL via the key FILE's ACL (works on Windows
       PowerShell 5.1, prevents ERR_CONNECTION_CLOSED)
@@ -66,7 +67,7 @@ $UpdateBootstrapUrl = "https://raw.githubusercontent.com/nickng70/Illumina-Insta
 $AccountPictureUrl = "https://raw.githubusercontent.com/nickng70/Illumina-Installer/main/assets/ava-account.png"
 # ----------------------------------------------------------------------------
 
-$PreserveItems = @("AppData", "MediaContent", "SlideContent", "Recordings")
+$PreserveItems = @("AppData", "MediaContent", "SlideContent", "Recordings", "browser")
 $StageDir = ""
 $RollbackDir = ""
 $OldAtRollback = $false
@@ -768,7 +769,7 @@ $VersionStamped = $true
 # Program + Aux use Illumina's managed Chrome for Testing runtime. The pinned
 # hash prevents a corrupted download; explicit installer runs control upgrades.
 $currentCftVersion = if (Test-Path "$InstallDir\browser\version.txt") { Get-Content "$InstallDir\browser\version.txt" -Raw } else { "" }
-if ($currentCftVersion.Trim() -ne $CftVersion) {
+if ($currentCftVersion.Trim() -ne $CftVersion -or -not (Test-Path $BroadcastChromePath)) {
     Log "Installing the managed Broadcast browser ($CftVersion)..."
     $cftStage = Join-Path $env:TEMP ("illumina-cft-" + [Guid]::NewGuid().ToString("N"))
     try {
@@ -786,6 +787,8 @@ if ($currentCftVersion.Trim() -ne $CftVersion) {
     } finally {
         Remove-Item $cftStage -Recurse -Force -ErrorAction SilentlyContinue
     }
+} else {
+    Log "Reusing the managed Broadcast browser ($CftVersion); no download needed."
 }
 if (Test-Path $BroadcastChromePath) { Log "Broadcast browser ready at $BroadcastChromePath" }
 
@@ -1339,16 +1342,9 @@ if ($useAvaUser) {
 }
 Log "Installer log saved at $script:InstallLog"
 Write-Host ""
-Add-Type -AssemblyName System.Windows.Forms
-$completionText = if ($useAvaUser) {
-    "Congratulations! Illumina $($Release.tag_name) is installed, and your dedicated AVA PC account is ready.`n`nSecure local HTTPS, automatic startup, your display and language preferences, and the Portal and recovery shortcuts are all set up.`n`nRestart now to sign into your AVA PC account and launch Illumina automatically. Your brand-new Illumina experience is just one restart away!"
-} elseif ($portalOpened) {
-    "Congratulations! Illumina $($Release.tag_name) is installed and running.`n`nSecure local HTTPS, automatic startup, your preferences, and the Portal and recovery shortcuts are ready.`n`nIllumina Portal is open now. You're all set - happy presenting!"
-} else {
-    "Congratulations! Illumina $($Release.tag_name) is installed, and your preferences and desktop shortcuts are ready.`n`nThe portal has not answered the automatic launch check yet. Open 'Illumina Portal' from the desktop; if it does not respond, use 'Restart Illumina (only if frozen)' and check AppData/logs.`n`nYour administrator account remains available for maintenance."
-}
-[System.Windows.Forms.MessageBox]::Show($completionText, "Welcome to Illumina!", [System.Windows.Forms.MessageBoxButtons]::OK, [System.Windows.Forms.MessageBoxIcon]::Information) | Out-Null
 
+# The console already contains the complete handoff. A success MessageBox can
+# open behind the terminal and leaves setup looking frozen until it is found.
 $SetupCompleted = $true
 if ($RollbackDir -and (Test-Path $RollbackDir)) { Remove-Item $RollbackDir -Recurse -Force -ErrorAction SilentlyContinue }
 if ($StageDir -and (Test-Path $StageDir)) { Remove-Item $StageDir -Recurse -Force -ErrorAction SilentlyContinue }
