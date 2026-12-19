@@ -71,11 +71,18 @@ $AccountPictureUrl = "https://raw.githubusercontent.com/nickng70/Illumina-Instal
 # launcher. The installed copy is administrator-owned; the limited AVA account
 # can read and run it but cannot broaden its repair decisions.
 $startupDiagnosticsText = @'
+param(
+    [ValidateSet("None", "RepairAll")]
+    [string]$IlluminaRepairAction = "None",
+    [string]$IlluminaExePath = "C:\Program Files\Illumina\Illumina.exe"
+)
+
 function Get-IlluminaPortConflict {
     param(
         [int[]]$Ports = @(80, 443),
         [string]$IlluminaExePath = "C:\Program Files\Illumina\Illumina.exe",
-        [switch]$IncludeIlluminaOwned
+        [switch]$IncludeIlluminaOwned,
+        [switch]$IncludeFirewall
     )
     $results = New-Object System.Collections.Generic.List[object]
     $seen = @{}
@@ -133,15 +140,23 @@ function Get-IlluminaPortConflict {
                 if ($seen.ContainsKey($key)) { continue }
                 $seen[$key] = $true
                 $kind = if ($administered) { "administrator-assigned" } else { "Windows dynamic" }
+                $winnat = if (-not $administered) { Get-Service -Name winnat -ErrorAction SilentlyContinue } else { $null }
+                $repairAction = if ($administered) { "DeleteExcludedRange" }
+                    elseif ($winnat -and $winnat.Status -eq [System.ServiceProcess.ServiceControllerStatus]::Running) { "RestartWinnat" }
+                    else { "" }
                 $results.Add([PSCustomObject]@{
                     Kind = "ExcludedRange"
                     Port = $port
+                    RangeStart = $start
+                    RangeEnd = $end
                     ProcessId = 0
                     ProcessName = ""
                     ExecutablePath = ""
                     ServiceName = ""
                     CanRepair = $false
-                    Details = "TCP port $port is inside the $kind excluded range $start-$end. An administrator should identify what created this reservation before changing it."
+                    CanElevateRepair = [bool]$repairAction
+                    RepairAction = $repairAction
+                    Details = "TCP port $port is inside the $kind excluded range $start-$end."
                 })
             }
         }
@@ -156,6 +171,45 @@ function Get-IlluminaPortConflict {
             CanRepair = $false
             Details = "Windows could not enumerate excluded TCP port ranges: $($_.Exception.Message)"
         })
+    }
+    if ($IncludeFirewall) {
+        try {
+            $rules = @(Get-NetFirewallRule -DisplayName "Illumina App" -ErrorAction SilentlyContinue)
+            $invalidRules = @($rules | Where-Object {
+                $appFilter = $_ | Get-NetFirewallApplicationFilter
+                $portFilter = $_ | Get-NetFirewallPortFilter
+                [string]$_.Enabled -ne "True" -or [string]$_.Action -ne "Allow" -or
+                    [string]$_.Direction -ne "Inbound" -or [string]$_.Profile -ne "Any" -or
+                    $appFilter.Program -ine $expectedPath -or [string]$portFilter.Protocol -ne "TCP"
+            })
+            if ($rules.Count -eq 0 -or $invalidRules.Count -gt 0) {
+                $reason = if ($rules.Count -eq 0) { "The 'Illumina App' inbound firewall rule is missing." }
+                    else { "The 'Illumina App' firewall rule is disabled, blocking, or does not match the installed executable." }
+                $results.Add([PSCustomObject]@{
+                    Kind = "Firewall"
+                    Port = 0
+                    ProcessId = 0
+                    ProcessName = ""
+                    ExecutablePath = $expectedPath
+                    ServiceName = ""
+                    CanRepair = $false
+                    CanElevateRepair = $true
+                    RepairAction = "RepairFirewall"
+                    Details = "$reason Supported repair recreates only this named rule as inbound TCP Allow for $expectedPath."
+                })
+            }
+        } catch {
+            $results.Add([PSCustomObject]@{
+                Kind = "Diagnostic"
+                Port = 0
+                ProcessId = 0
+                ProcessName = ""
+                ExecutablePath = ""
+                ServiceName = ""
+                CanRepair = $false
+                Details = "Windows could not inspect the Illumina firewall rule: $($_.Exception.Message)"
+            })
+        }
     }
     return $results.ToArray()
 }
@@ -229,7 +283,7 @@ function Wait-IlluminaPortal {
 function Show-IlluminaRecoveryDialog {
     param(
         [string]$Title = "Illumina startup care",
-        [string]$Intro = "Thank you for serving the Lord with Illumina. A startup check needs your attention.",
+        [string]$Intro = "A startup check needs your attention.",
         [string]$Details = "",
         [string]$Footer = "Choose Retry checks after resolving the conflict, or Cancel to make no further changes.",
         [switch]$AllowRepair,
@@ -307,6 +361,148 @@ function Show-IlluminaRecoveryDialog {
         return "Cancel"
     } finally {
         $form.Dispose()
+    }
+}
+
+function Test-IlluminaAdministrator {
+    $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
+    $principal = New-Object Security.Principal.WindowsPrincipal($identity)
+    return $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+}
+
+function Get-IlluminaSystemRepairSummary {
+    param([object[]]$Conflicts)
+    $lines = foreach ($conflict in @($Conflicts | Where-Object CanElevateRepair)) {
+        switch ($conflict.RepairAction) {
+            "DeleteExcludedRange" {
+                $count = $conflict.RangeEnd - $conflict.RangeStart + 1
+                "Remove the administrator-assigned TCP exclusion for port $($conflict.Port) (range $($conflict.RangeStart)-$($conflict.RangeEnd)). The application or Windows feature that created this reservation may be affected. Restore command: netsh interface ipv4 add excludedportrange protocol=tcp startport=$($conflict.RangeStart) numberofports=$count"
+            }
+            "RestartWinnat" {
+                "Restart Windows NAT (winnat) to release the dynamic TCP exclusion covering port $($conflict.Port) (range $($conflict.RangeStart)-$($conflict.RangeEnd)). This temporarily interrupts Windows NAT, Hyper-V, Docker, and WSL networking. The service is started again as part of the repair."
+            }
+            "RepairFirewall" {
+                "Recreate only the 'Illumina App' inbound firewall rule as TCP Allow for $IlluminaExePath. Other application rules and third-party security settings are not changed."
+            }
+        }
+    }
+    return $lines -join "`r`n`r`n"
+}
+
+function Write-IlluminaNetworkRepairStatus {
+    param(
+        [string]$RootPath,
+        [bool]$Success,
+        [string]$Message
+    )
+    try {
+        $directory = Join-Path $RootPath "AppData\StartupRecovery"
+        New-Item -ItemType Directory -Path $directory -Force | Out-Null
+        $status = [PSCustomObject]@{
+            Success = $Success
+            Message = $Message
+            UpdatedAtUtc = [DateTimeOffset]::UtcNow.ToString("o")
+        }
+        $path = Join-Path $directory "network-repair-status.json"
+        $temp = "$path.tmp"
+        ($status | ConvertTo-Json -Compress) | Set-Content $temp -Encoding UTF8
+        Move-Item $temp $path -Force
+    } catch { }
+}
+
+function Invoke-IlluminaNetworkingRepairAll {
+    param(
+        [string]$IlluminaExePath,
+        [string]$RootPath
+    )
+    if (-not (Test-IlluminaAdministrator)) { throw "Administrator permission is required for Windows network repairs." }
+    $messages = New-Object System.Collections.Generic.List[string]
+    $conflicts = @(Get-IlluminaPortConflict -IlluminaExePath $IlluminaExePath -IncludeFirewall)
+    $repairs = @($conflicts | Where-Object CanElevateRepair |
+        Sort-Object -Property RepairAction,RangeStart,RangeEnd -Unique)
+    foreach ($repair in $repairs) {
+        switch ($repair.RepairAction) {
+            "DeleteExcludedRange" {
+                $count = $repair.RangeEnd - $repair.RangeStart + 1
+                $output = & netsh.exe interface ipv4 delete excludedportrange protocol=tcp startport=$($repair.RangeStart) numberofports=$count 2>&1
+                if ($LASTEXITCODE -ne 0) { throw "Could not remove the administrator-assigned TCP exclusion: $output" }
+                $messages.Add("Removed TCP exclusion $($repair.RangeStart)-$($repair.RangeEnd). Restore with: netsh interface ipv4 add excludedportrange protocol=tcp startport=$($repair.RangeStart) numberofports=$count")
+            }
+            "RestartWinnat" {
+                Restart-Service -Name winnat -Force -ErrorAction Stop
+                $messages.Add("Restarted Windows NAT (winnat) to rebuild dynamic TCP exclusions.")
+            }
+            "RepairFirewall" {
+                Remove-NetFirewallRule -DisplayName "Illumina App" -ErrorAction SilentlyContinue
+                New-NetFirewallRule -DisplayName "Illumina App" -Direction Inbound -Program $IlluminaExePath `
+                    -Protocol TCP -Action Allow -Profile Any -Enabled True -ErrorAction Stop | Out-Null
+                $messages.Add("Recreated the 'Illumina App' inbound TCP Allow rule for $IlluminaExePath.")
+            }
+        }
+        Write-IlluminaNetworkRepairStatus $RootPath $true ($messages -join "`n")
+    }
+    if ($messages.Count -eq 0) { $messages.Add("No supported Windows network repair was needed.") }
+    return $messages.ToArray()
+}
+
+function Invoke-IlluminaSystemRepair {
+    param(
+        [object[]]$Conflicts,
+        [string]$IlluminaExePath,
+        [string]$ScriptPath,
+        [string]$RootPath
+    )
+    if (-not @($Conflicts | Where-Object CanElevateRepair)) { return }
+    if (Test-IlluminaAdministrator) {
+        $messages = Invoke-IlluminaNetworkingRepairAll $IlluminaExePath $RootPath
+        Write-IlluminaNetworkRepairStatus $RootPath $true ($messages -join "`n")
+        return
+    }
+    $statusPath = Join-Path $RootPath "AppData\StartupRecovery\network-repair-status.json"
+    Remove-Item $statusPath -Force -ErrorAction SilentlyContinue
+    $powerShell = "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe"
+    $arguments = "-NoProfile -STA -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$ScriptPath`" -IlluminaRepairAction RepairAll -IlluminaExePath `"$IlluminaExePath`""
+    try {
+        $repair = Start-Process -FilePath $powerShell -Verb RunAs -ArgumentList $arguments -Wait -PassThru
+    } catch {
+        throw "Administrator permission was not granted; no Windows network changes were made."
+    }
+    $status = if (Test-Path $statusPath) { Get-Content $statusPath -Raw -Encoding UTF8 | ConvertFrom-Json } else { $null }
+    if ($repair.ExitCode -ne 0 -or -not $status -or -not $status.Success) {
+        $message = if ($status) { $status.Message } else { "The elevated repair did not return a result." }
+        throw "Windows network repair did not complete: $message"
+    }
+}
+
+function Invoke-IlluminaConsentedSystemRepair {
+    param(
+        [object[]]$Conflicts,
+        [string]$IlluminaExePath,
+        [string]$ScriptPath,
+        [string]$RootPath
+    )
+    $summary = Get-IlluminaSystemRepairSummary $Conflicts
+    if (-not $summary) { return $false }
+    $choice = Show-IlluminaRecoveryDialog `
+        -Title "Review Windows network changes" `
+        -Intro "Illumina can attempt the following supported repairs. Review the impact before allowing any changes." `
+        -Details $summary `
+        -Footer "Choose Allow changes to continue. Windows may request administrator permission. Cancel returns without applying these repairs." `
+        -AllowRepair `
+        -RepairText "Allow changes"
+    if ($choice -ne "Repair") { return $false }
+    Invoke-IlluminaSystemRepair $Conflicts $IlluminaExePath $ScriptPath $RootPath
+    return $true
+}
+
+if ($IlluminaRepairAction -eq "RepairAll") {
+    try {
+        $messages = Invoke-IlluminaNetworkingRepairAll $IlluminaExePath $PSScriptRoot
+        Write-IlluminaNetworkRepairStatus $PSScriptRoot $true ($messages -join "`n")
+        exit 0
+    } catch {
+        Write-IlluminaNetworkRepairStatus $PSScriptRoot $false $_.Exception.Message
+        exit 1
     }
 }
 '@
@@ -961,23 +1157,31 @@ $preflightConflicts = @(Get-IlluminaPortConflict -IlluminaExePath $AppExe -Inclu
 while ($preflightConflicts.Count -gt 0) {
     $details = Format-IlluminaConflict $preflightConflicts
     Write-InstallLog "WARNING" "Pre-swap network check found a conflict: $details"
-    $repairable = @($preflightConflicts | Where-Object { -not $_.CanRepair }).Count -eq 0
-    $footer = if ($repairable) {
+    $systemRepair = @($preflightConflicts | Where-Object CanElevateRepair).Count -gt 0
+    $repairable = @($preflightConflicts | Where-Object { -not $_.CanRepair -and -not $_.CanElevateRepair }).Count -eq 0
+    $footer = if ($systemRepair -and $repairable) {
+        "Review system repair shows the exact Windows changes and asks for confirmation before applying them. Third-party applications are never stopped. Retry checks makes no changes. Cancel safely returns to the existing installation."
+    } elseif ($repairable) {
         "Repair and continue stops only the stale Illumina backend identified above, then repeats every check before replacing application files. Retry checks makes no changes. Cancel safely returns to the existing installation."
     } else {
-        "This conflict belongs to another application or Windows. Illumina will not stop it or change its settings. Please resolve it with your administrator or support person and choose Retry checks, or Cancel with the existing installation and church content preserved."
+        "This conflict needs manual resolution. Close or reconfigure any third-party application named above, or share the diagnostic details with your administrator or Illumina support person, then choose Retry checks. Cancel preserves the existing installation and church content."
     }
     $choice = Show-IlluminaRecoveryDialog `
         -Title "Illumina setup is here to help" `
-        -Intro "Thank you for serving the Lord with Illumina. Before replacing any application files, we found a network conflict that needs your attention." `
+        -Intro "Before replacing any application files, we found a network conflict that needs your attention." `
         -Details $details `
         -Footer $footer `
         -AllowRepair:$repairable `
-        -RepairText "Repair and continue"
+        -RepairText $(if ($systemRepair) { "Review system repair" } else { "Repair and continue" })
     if ($choice -eq "Repair") {
-        Invoke-IlluminaSafeRepair $preflightConflicts $AppExe
-        if ($HadPreviousInstallation) { $PreviousSessionStopped = $true }
-        Write-InstallLog "INFO" "The operator approved stopping the identified stale Illumina backend; repeating preflight."
+        if ($systemRepair) {
+            $repaired = Invoke-IlluminaConsentedSystemRepair $preflightConflicts $AppExe "$InstallDir\startup-diagnostics.ps1" $InstallDir
+            if ($repaired) { Write-InstallLog "INFO" "Windows network repair completed with operator consent; repeating preflight." }
+        } else {
+            Invoke-IlluminaSafeRepair $preflightConflicts $AppExe
+            if ($HadPreviousInstallation) { $PreviousSessionStopped = $true }
+            Write-InstallLog "INFO" "The operator approved stopping the identified stale Illumina backend; repeating preflight."
+        }
     } elseif ($choice -eq "Cancel") {
         Write-InstallLog "INFO" "Setup cancelled at the pre-swap network check; no application files were replaced."
         $previousReady = $false
@@ -998,7 +1202,7 @@ while ($preflightConflicts.Count -gt 0) {
         Write-Host "`n$cancelMessage" -ForegroundColor Yellow
         Add-Type -AssemblyName System.Windows.Forms
         [System.Windows.Forms.MessageBox]::Show(
-            "$cancelMessage`n`nThank you for your faithful service. May God bless the worship service.",
+            "$cancelMessage",
             "Illumina setup paused safely",
             [System.Windows.Forms.MessageBoxButtons]::OK,
             [System.Windows.Forms.MessageBoxIcon]::Information) | Out-Null
@@ -1330,21 +1534,25 @@ function Write-PortalLog([string]$Message) {
 $healthy = Wait-IlluminaPortal $portalUrl 12
 $lastError = ""
 while (-not $healthy) {
-    $conflicts = @(Get-IlluminaPortConflict -IlluminaExePath (Join-Path $root "Illumina.exe") -IncludeIlluminaOwned)
-    $repairable = @($conflicts | Where-Object { -not $_.CanRepair }).Count -eq 0
+    $conflicts = @(Get-IlluminaPortConflict -IlluminaExePath (Join-Path $root "Illumina.exe") -IncludeIlluminaOwned -IncludeFirewall)
+    $systemRepair = @($conflicts | Where-Object CanElevateRepair).Count -gt 0
+    $repairable = @($conflicts | Where-Object { -not $_.CanRepair -and -not $_.CanElevateRepair }).Count -eq 0
     $details = Format-IlluminaConflict $conflicts
     if ($lastError) { $details = "Last restart attempt: $lastError`r`n`r`n$details" }
-    $footer = if ($repairable) {
+    $footer = if ($systemRepair -and $repairable) {
+        "Review system repair shows the exact Windows changes and asks for confirmation. Windows may request administrator permission. Third-party applications are never stopped. Cancel makes no changes."
+    } elseif ($repairable) {
         "Repair and retry restarts only Illumina. Your settings and church content stay safe. You can also retry the checks or cancel without changing anything."
     } else {
-        "This conflict belongs to another application or Windows, so Illumina will not change it. Please share these details with your administrator or Illumina support person, then choose Retry checks. Cancel makes no changes."
+        "This conflict needs manual resolution. Close or reconfigure any third-party application named above, or share the diagnostic details with your administrator or Illumina support person, then choose Retry checks. Cancel makes no changes."
     }
     $choice = Show-IlluminaRecoveryDialog `
         -Title "Illumina is here to help" `
-        -Intro "Thank you for serving the Lord with Illumina. The Portal has not answered yet, but we can work through this together." `
+        -Intro "The Portal has not answered yet, but we can work through this together." `
         -Details $details `
         -Footer $footer `
-        -AllowRepair:$repairable
+        -AllowRepair:$repairable `
+        -RepairText $(if ($systemRepair) { "Review system repair" } else { "Repair and retry" })
     if ($choice -eq "Cancel") {
         Write-PortalLog "The operator cancelled Portal recovery; no repair was attempted."
         exit 0
@@ -1354,6 +1562,17 @@ while (-not $healthy) {
         continue
     }
     try {
+        if ($systemRepair) {
+            $repaired = Invoke-IlluminaConsentedSystemRepair $conflicts (Join-Path $root "Illumina.exe") `
+                (Join-Path $root "startup-diagnostics.ps1") $root
+            if (-not $repaired) { continue }
+            Write-PortalLog "Windows network repair completed with operator consent."
+            $remaining = @(Get-IlluminaPortConflict -IlluminaExePath (Join-Path $root "Illumina.exe") -IncludeIlluminaOwned -IncludeFirewall)
+            if (@($remaining | Where-Object CanElevateRepair).Count -gt 0) {
+                $lastError = "The Windows repair finished, but the network conflict is still present."
+                continue
+            }
+        }
         Write-PortalLog "The operator approved a safe Illumina backend restart."
         & $starter -Silent
         $healthy = Wait-IlluminaPortal $portalUrl 5
@@ -1420,16 +1639,33 @@ function Write-StartupFailure([int]$ExitCode, [string]$Message) {
 
 function Assert-IlluminaPortsClear {
     while ($true) {
-        $conflicts = @(Get-IlluminaPortConflict -IlluminaExePath $app)
+        $conflicts = @(Get-IlluminaPortConflict -IlluminaExePath $app -IncludeFirewall:(-not $Silent))
         if ($conflicts.Count -eq 0) { return }
         $details = Format-IlluminaConflict $conflicts
         Write-StartupLog "Startup preflight found a conflict:`r`n$details"
         if ($Silent) { throw "Illumina cannot open a required network port. $details" }
+        $systemRepair = @($conflicts | Where-Object CanElevateRepair).Count -gt 0
+        $repairable = @($conflicts | Where-Object { -not $_.CanRepair -and -not $_.CanElevateRepair }).Count -eq 0
+        $footer = if ($systemRepair -and $repairable) {
+            "Review system repair shows the exact Windows changes and asks for confirmation before elevation. Third-party applications are never stopped. Cancel leaves the current installation and church content untouched."
+        } else {
+            "Close or reconfigure the third-party application named above, then choose Retry checks. Cancel leaves the current installation and church content untouched."
+        }
         $choice = Show-IlluminaRecoveryDialog `
             -Title "Illumina restart needs attention" `
-            -Intro "Thank you for serving the Lord with Illumina. We found a network conflict before restarting the backend." `
+            -Intro "We found a network conflict before restarting the backend." `
             -Details $details `
-            -Footer "Illumina will not stop another application or change Windows networking. Please resolve the conflict with your administrator or support person, then choose Retry checks. Cancel leaves the current installation and church content untouched."
+            -Footer $footer `
+            -AllowRepair:$repairable `
+            -RepairText $(if ($systemRepair) { "Review system repair" } else { "Repair and retry" })
+        if ($choice -eq "Repair") {
+            if ($systemRepair) {
+                Invoke-IlluminaConsentedSystemRepair $conflicts $app (Join-Path (Split-Path $app) "startup-diagnostics.ps1") (Split-Path $app)
+            } else {
+                Invoke-IlluminaSafeRepair $conflicts $app
+            }
+            continue
+        }
         if ($choice -eq "Retry") { continue }
         Write-StartupLog "The operator cancelled the restart after the port preflight."
         exit 0
@@ -1485,7 +1721,7 @@ try {
             "The shared startup diagnostic could not be loaded. Please run the elevated Illumina installer to repair the installation."
         }
         [System.Windows.Forms.MessageBox]::Show(
-            "Thank you for serving with Illumina. The backend needs attention before it can serve the worship service.$([Environment]::NewLine)$([Environment]::NewLine)$($_.Exception.Message)$([Environment]::NewLine)$([Environment]::NewLine)$details$([Environment]::NewLine)$([Environment]::NewLine)Please share these details and the log below with your Illumina support person. Your settings and church content remain preserved.$([Environment]::NewLine)$([Environment]::NewLine)$startupLog",
+            "The backend could not start. Review the diagnostic details below or share them with your Illumina support person.$([Environment]::NewLine)$([Environment]::NewLine)$($_.Exception.Message)$([Environment]::NewLine)$([Environment]::NewLine)$details$([Environment]::NewLine)$([Environment]::NewLine)Your settings and church content remain preserved. Startup log:$([Environment]::NewLine)$startupLog",
             "Illumina is here to help",
             [System.Windows.Forms.MessageBoxButtons]::OK,
             [System.Windows.Forms.MessageBoxIcon]::Warning
@@ -1497,7 +1733,7 @@ try {
 if (-not $Silent) {
     Add-Type -AssemblyName System.Windows.Forms
     [System.Windows.Forms.MessageBox]::Show(
-        "Illumina is ready to serve, and the Portal health check has passed.`n`nThank you for your faithful service. May God bless the worship service.`n`nDouble-click 'Illumina Portal' on the desktop to open the control panel.",
+        "Illumina is ready, and the Portal health check has passed.`n`nDouble-click 'Illumina Portal' on the desktop to open the control panel.",
         "Illumina is ready",
         [System.Windows.Forms.MessageBoxButtons]::OK,
         [System.Windows.Forms.MessageBoxIcon]::Information
@@ -1715,11 +1951,11 @@ if (-not $useAvaUser) {
         Start-Process explorer.exe -ArgumentList "`"$portalShortcutPath`""
         Log "Launch check passed - Illumina Portal is open at $PortalUrl."
     } else {
-        $startupDetails = Format-IlluminaConflict @(Get-IlluminaPortConflict -IlluminaExePath $AppExe -IncludeIlluminaOwned)
+        $startupDetails = Format-IlluminaConflict @(Get-IlluminaPortConflict -IlluminaExePath $AppExe -IncludeIlluminaOwned -IncludeFirewall)
         Install-Warning "  Illumina did not answer at $PortalUrl. $startupDetails"
         Add-Type -AssemblyName System.Windows.Forms
         [System.Windows.Forms.MessageBox]::Show(
-            "Thank you for serving the Lord with Illumina. Installation finished, but the Portal health check still needs attention.`n`n$startupDetails`n`nOpen 'Illumina Portal' on the desktop. Its recovery helper will explain the next safe step. Your settings and church content are preserved.`n`nInstaller log: $script:InstallLog",
+            "Installation finished, but the Portal health check still needs attention.`n`n$startupDetails`n`nOpen 'Illumina Portal' on the desktop. Its recovery helper will explain the next safe step. Your settings and church content are preserved.`n`nInstaller log: $script:InstallLog",
             "Illumina startup care",
             [System.Windows.Forms.MessageBoxButtons]::OK,
             [System.Windows.Forms.MessageBoxIcon]::Warning) | Out-Null
