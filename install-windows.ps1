@@ -104,6 +104,19 @@ function Get-IlluminaPortConflict {
             if ($isIllumina -and -not $IncludeIlluminaOwned) { continue }
             $service = Get-CimInstance Win32_Service -Filter "ProcessId=$ownerPid" -ErrorAction SilentlyContinue | Select-Object -First 1
             $owner = if ($service) { "$($service.DisplayName) ($($service.Name))" } else { $processName }
+            $listenerDetails = "TCP port $port is listening on $($listener.LocalAddress), owned by $owner (PID $ownerPid)."
+            $repairAction = ""
+            $originalStartType = ""
+            if ($ownerPid -eq 4 -and $processName -ieq "System") {
+                $iisService = Get-Service -Name W3SVC -ErrorAction SilentlyContinue
+                if ($iisService -and $iisService.Status -eq [System.ServiceProcess.ServiceControllerStatus]::Running) {
+                    $repairAction = "DisableIis"
+                    $originalStartType = [string]$iisService.StartType
+                    $listenerDetails += " Windows Internet Information Services (IIS / W3SVC) is running and may own this HTTP.sys listener. Illumina's recommended repair stops IIS and prevents it from starting automatically after Windows restarts. Any websites or applications hosted by IIS will stop; IIS itself remains installed."
+                } else {
+                    $listenerDetails += " This is the Windows HTTP.sys kernel listener. IIS (W3SVC) is not currently running, so another Windows feature or application is responsible. Run 'netsh http show servicestate' as administrator to identify its registered URLs and owning processes."
+                }
+            }
             $results.Add([PSCustomObject]@{
                 Kind = "Listener"
                 Port = $port
@@ -112,7 +125,10 @@ function Get-IlluminaPortConflict {
                 ExecutablePath = $exePath
                 ServiceName = if ($service) { [string]$service.Name } else { "" }
                 CanRepair = $isIllumina
-                Details = "TCP port $port is listening on $($listener.LocalAddress), owned by $owner (PID $ownerPid)."
+                CanElevateRepair = [bool]$repairAction
+                RepairAction = $repairAction
+                OriginalStartType = $originalStartType
+                Details = $listenerDetails
             })
         }
     } catch {
@@ -374,6 +390,10 @@ function Get-IlluminaSystemRepairSummary {
     param([object[]]$Conflicts)
     $lines = foreach ($conflict in @($Conflicts | Where-Object CanElevateRepair)) {
         switch ($conflict.RepairAction) {
+            "DisableIis" {
+                $startType = if ($conflict.OriginalStartType) { $conflict.OriginalStartType } else { "Automatic" }
+                "Stop Windows IIS (W3SVC) and set its startup type to Disabled so it cannot reclaim TCP port $($conflict.Port) after Windows restarts. Websites and applications hosted by IIS will stop. IIS remains installed. Restore it with: Set-Service W3SVC -StartupType $startType; Start-Service W3SVC"
+            }
             "DeleteExcludedRange" {
                 $count = $conflict.RangeEnd - $conflict.RangeStart + 1
                 "Remove the administrator-assigned TCP exclusion for port $($conflict.Port) (range $($conflict.RangeStart)-$($conflict.RangeEnd)). The application or Windows feature that created this reservation may be affected. Restore command: netsh interface ipv4 add excludedportrange protocol=tcp startport=$($conflict.RangeStart) numberofports=$count"
@@ -422,6 +442,19 @@ function Invoke-IlluminaNetworkingRepairAll {
         Sort-Object -Property RepairAction,RangeStart,RangeEnd -Unique)
     foreach ($repair in $repairs) {
         switch ($repair.RepairAction) {
+            "DisableIis" {
+                $iisService = Get-Service -Name W3SVC -ErrorAction Stop
+                $activeDependents = @($iisService.DependentServices |
+                    Where-Object { $_.Status -eq [System.ServiceProcess.ServiceControllerStatus]::Running })
+                if ($activeDependents.Count -gt 0) {
+                    $names = ($activeDependents | ForEach-Object { "$($_.DisplayName) ($($_.Name))" }) -join ", "
+                    throw "IIS has active dependent services: $names. No IIS changes were made; ask an administrator to review these services first."
+                }
+                Stop-Service -Name W3SVC -ErrorAction Stop
+                Set-Service -Name W3SVC -StartupType Disabled -ErrorAction Stop
+                $startType = if ($repair.OriginalStartType) { $repair.OriginalStartType } else { "Automatic" }
+                $messages.Add("Stopped Windows IIS (W3SVC) and disabled its automatic startup. IIS remains installed. Restore with: Set-Service W3SVC -StartupType $startType; Start-Service W3SVC")
+            }
             "DeleteExcludedRange" {
                 $count = $repair.RangeEnd - $repair.RangeStart + 1
                 $output = & netsh.exe interface ipv4 delete excludedportrange protocol=tcp startport=$($repair.RangeStart) numberofports=$count 2>&1
@@ -1160,7 +1193,7 @@ while ($preflightConflicts.Count -gt 0) {
     $systemRepair = @($preflightConflicts | Where-Object CanElevateRepair).Count -gt 0
     $repairable = @($preflightConflicts | Where-Object { -not $_.CanRepair -and -not $_.CanElevateRepair }).Count -eq 0
     $footer = if ($systemRepair -and $repairable) {
-        "Review system repair shows the exact Windows changes and asks for confirmation before applying them. Third-party applications are never stopped. Retry checks makes no changes. Cancel safely returns to the existing installation."
+        "Review system repair shows the exact Windows changes and asks for confirmation before applying them. Only the listed Windows repairs are applied. Retry checks makes no changes. Cancel safely returns to the existing installation."
     } elseif ($repairable) {
         "Repair and continue stops only the stale Illumina backend identified above, then repeats every check before replacing application files. Retry checks makes no changes. Cancel safely returns to the existing installation."
     } else {
@@ -1540,7 +1573,7 @@ while (-not $healthy) {
     $details = Format-IlluminaConflict $conflicts
     if ($lastError) { $details = "Last restart attempt: $lastError`r`n`r`n$details" }
     $footer = if ($systemRepair -and $repairable) {
-        "Review system repair shows the exact Windows changes and asks for confirmation. Windows may request administrator permission. Third-party applications are never stopped. Cancel makes no changes."
+        "Review system repair shows the exact Windows changes and asks for confirmation. Windows may request administrator permission. Only the listed Windows repairs are applied. Cancel makes no changes."
     } elseif ($repairable) {
         "Repair and retry restarts only Illumina. Your settings and church content stay safe. You can also retry the checks or cancel without changing anything."
     } else {
@@ -1647,7 +1680,7 @@ function Assert-IlluminaPortsClear {
         $systemRepair = @($conflicts | Where-Object CanElevateRepair).Count -gt 0
         $repairable = @($conflicts | Where-Object { -not $_.CanRepair -and -not $_.CanElevateRepair }).Count -eq 0
         $footer = if ($systemRepair -and $repairable) {
-            "Review system repair shows the exact Windows changes and asks for confirmation before elevation. Third-party applications are never stopped. Cancel leaves the current installation and church content untouched."
+            "Review system repair shows the exact Windows changes and asks for confirmation before elevation. Only the listed Windows repairs are applied. Cancel leaves the current installation and church content untouched."
         } else {
             "Close or reconfigure the third-party application named above, then choose Retry checks. Cancel leaves the current installation and church content untouched."
         }
