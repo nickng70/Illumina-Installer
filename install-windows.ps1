@@ -29,8 +29,8 @@
     - Clean [1]/[2] AVA PC account menu; surgical process handling
     - Content folders permission-locked and hidden quietly
     - Redacted stage/warning/error logs under ProgramData (never a raw transcript)
-    - Simplified, bulletproof desktop shortcuts (Native Chrome portal +
-      Backend manager with friendly UI prompts)
+    - Health-aware desktop shortcuts (Portal recovery + Backend manager with
+      friendly UI prompts and safe, consent-based Illumina-only repair)
     - Human-facing labels use "Display" and "Sabbath"; internal config keys
       keep their legacy names for backwards compatibility
 #>
@@ -66,6 +66,251 @@ $PortalTaskName = "Illumina Portal"
 $UpdateBootstrapUrl = "https://raw.githubusercontent.com/nickng70/Illumina-Installer/main/update-windows-bootstrap.ps1"
 $AccountPictureUrl = "https://raw.githubusercontent.com/nickng70/Illumina-Installer/main/assets/ava-account.png"
 # ----------------------------------------------------------------------------
+
+# One diagnostic implementation serves setup, sign-in/restart, and the Portal
+# launcher. The installed copy is administrator-owned; the limited AVA account
+# can read and run it but cannot broaden its repair decisions.
+$startupDiagnosticsText = @'
+function Get-IlluminaPortConflict {
+    param(
+        [int[]]$Ports = @(80, 443),
+        [string]$IlluminaExePath = "C:\Program Files\Illumina\Illumina.exe",
+        [switch]$IncludeIlluminaOwned
+    )
+    $results = New-Object System.Collections.Generic.List[object]
+    $seen = @{}
+    $expectedPath = if ([string]::IsNullOrWhiteSpace($IlluminaExePath)) { "" } else { [IO.Path]::GetFullPath($IlluminaExePath) }
+    try {
+        $listeners = @(Get-NetTCPConnection -State Listen -ErrorAction SilentlyContinue |
+            Where-Object { $Ports -contains [int]$_.LocalPort })
+        foreach ($listener in $listeners) {
+            $port = [int]$listener.LocalPort
+            $ownerPid = [int]$listener.OwningProcess
+            $key = "Listener|$port|$ownerPid"
+            if ($seen.ContainsKey($key)) { continue }
+            $seen[$key] = $true
+            $processInfo = Get-CimInstance Win32_Process -Filter "ProcessId=$ownerPid" -ErrorAction SilentlyContinue
+            $processName = if ($processInfo) { [string]$processInfo.Name } else { "Unknown process" }
+            $exePath = if ($processInfo) { [string]$processInfo.ExecutablePath } else { "" }
+            $isIllumina = $processName -ieq "Illumina.exe" -and $exePath -and $expectedPath -and
+                [IO.Path]::GetFullPath($exePath) -ieq $expectedPath
+            if ($isIllumina -and -not $IncludeIlluminaOwned) { continue }
+            $service = Get-CimInstance Win32_Service -Filter "ProcessId=$ownerPid" -ErrorAction SilentlyContinue | Select-Object -First 1
+            $owner = if ($service) { "$($service.DisplayName) ($($service.Name))" } else { $processName }
+            $results.Add([PSCustomObject]@{
+                Kind = "Listener"
+                Port = $port
+                ProcessId = $ownerPid
+                ProcessName = $processName
+                ExecutablePath = $exePath
+                ServiceName = if ($service) { [string]$service.Name } else { "" }
+                CanRepair = $isIllumina
+                Details = "TCP port $port is listening on $($listener.LocalAddress), owned by $owner (PID $ownerPid)."
+            })
+        }
+    } catch {
+        $results.Add([PSCustomObject]@{
+            Kind = "Diagnostic"
+            Port = 0
+            ProcessId = 0
+            ProcessName = ""
+            ExecutablePath = ""
+            ServiceName = ""
+            CanRepair = $false
+            Details = "Windows could not enumerate all TCP listeners: $($_.Exception.Message)"
+        })
+    }
+    try {
+        $rangeLines = & netsh.exe interface ipv4 show excludedportrange protocol=tcp 2>$null
+        foreach ($line in $rangeLines) {
+            if ($line -notmatch '^\s*(\d+)\s+(\d+)\s+(\*?)\s*$') { continue }
+            $start = [int]$Matches[1]
+            $end = [int]$Matches[2]
+            $administered = $Matches[3] -eq "*"
+            foreach ($port in $Ports) {
+                if ($port -lt $start -or $port -gt $end) { continue }
+                $key = "Range|$port|$start|$end"
+                if ($seen.ContainsKey($key)) { continue }
+                $seen[$key] = $true
+                $kind = if ($administered) { "administrator-assigned" } else { "Windows dynamic" }
+                $results.Add([PSCustomObject]@{
+                    Kind = "ExcludedRange"
+                    Port = $port
+                    ProcessId = 0
+                    ProcessName = ""
+                    ExecutablePath = ""
+                    ServiceName = ""
+                    CanRepair = $false
+                    Details = "TCP port $port is inside the $kind excluded range $start-$end. An administrator should identify what created this reservation before changing it."
+                })
+            }
+        }
+    } catch {
+        $results.Add([PSCustomObject]@{
+            Kind = "Diagnostic"
+            Port = 0
+            ProcessId = 0
+            ProcessName = ""
+            ExecutablePath = ""
+            ServiceName = ""
+            CanRepair = $false
+            Details = "Windows could not enumerate excluded TCP port ranges: $($_.Exception.Message)"
+        })
+    }
+    return $results.ToArray()
+}
+
+function Format-IlluminaConflict {
+    param(
+        [object[]]$Conflicts,
+        [string]$EmptyMessage = "No conflicting listener or excluded port range is currently visible. The application log may contain a certificate, security-software, or other startup error."
+    )
+    if (-not $Conflicts -or $Conflicts.Count -eq 0) { return $EmptyMessage }
+    return (($Conflicts | ForEach-Object { $_.Details }) -join "`r`n`r`n")
+}
+
+function Invoke-IlluminaSafeRepair {
+    param(
+        [object[]]$Conflicts,
+        [string]$IlluminaExePath = "C:\Program Files\Illumina\Illumina.exe"
+    )
+    if (-not $Conflicts -or $Conflicts.Count -eq 0) { return }
+    if (@($Conflicts | Where-Object { -not $_.CanRepair }).Count -gt 0) {
+        throw "This conflict needs guided administrator attention; Illumina will not stop another application or change Windows port reservations."
+    }
+    $expectedPath = [IO.Path]::GetFullPath($IlluminaExePath)
+    $verifiedPids = New-Object System.Collections.Generic.List[int]
+    foreach ($conflict in @($Conflicts | Sort-Object -Property ProcessId -Unique)) {
+        if ($conflict.Kind -ne "Listener" -or -not $conflict.CanRepair) {
+            throw "Only a stale Illumina backend can be repaired automatically."
+        }
+        $processInfo = Get-CimInstance Win32_Process -Filter "ProcessId=$([int]$conflict.ProcessId)" -ErrorAction Stop
+        if (-not $processInfo -or [string]$processInfo.Name -ine "Illumina.exe" -or
+            [string]::IsNullOrWhiteSpace([string]$processInfo.ExecutablePath) -or
+            [IO.Path]::GetFullPath([string]$processInfo.ExecutablePath) -ine $expectedPath) {
+            throw "The process changed before repair. No process was stopped; please run the check again."
+        }
+        $verifiedPids.Add([int]$conflict.ProcessId)
+    }
+    foreach ($processId in $verifiedPids) {
+        Stop-Process -Id $processId -Force -ErrorAction Stop
+    }
+    Start-Sleep -Seconds 2
+}
+
+function Test-IlluminaPortal {
+    param([string]$PortalUrl = "https://localhost")
+    try {
+        $response = Invoke-WebRequest -Uri $PortalUrl -UseBasicParsing -TimeoutSec 2
+        return $response.StatusCode -ge 200 -and $response.StatusCode -lt 400
+    } catch {
+        return $false
+    }
+}
+
+function Wait-IlluminaPortal {
+    param(
+        [string]$PortalUrl = "https://localhost",
+        [int]$TimeoutSeconds = 45,
+        [System.Diagnostics.Process]$Process
+    )
+    $deadline = (Get-Date).AddSeconds($TimeoutSeconds)
+    while ((Get-Date) -lt $deadline) {
+        if ($Process) {
+            $Process.Refresh()
+            if ($Process.HasExited) { return $false }
+        }
+        if (Test-IlluminaPortal $PortalUrl) { return $true }
+        Start-Sleep -Seconds 1
+    }
+    return $false
+}
+
+function Show-IlluminaRecoveryDialog {
+    param(
+        [string]$Title = "Illumina startup care",
+        [string]$Intro = "Thank you for serving the Lord with Illumina. A startup check needs your attention.",
+        [string]$Details = "",
+        [string]$Footer = "Choose Retry checks after resolving the conflict, or Cancel to make no further changes.",
+        [switch]$AllowRepair,
+        [string]$RepairText = "Repair and retry"
+    )
+    Add-Type -AssemblyName System.Windows.Forms
+    Add-Type -AssemblyName System.Drawing
+    $form = New-Object System.Windows.Forms.Form
+    $form.Text = $Title
+    $form.StartPosition = "CenterScreen"
+    $form.FormBorderStyle = "FixedDialog"
+    $form.MaximizeBox = $false
+    $form.MinimizeBox = $false
+    $form.ShowInTaskbar = $true
+    $form.TopMost = $true
+    $form.ClientSize = New-Object System.Drawing.Size -ArgumentList 720, 430
+    $form.Font = New-Object System.Drawing.Font -ArgumentList "Segoe UI", 10
+    $form.BackColor = [System.Drawing.Color]::White
+
+    $introLabel = New-Object System.Windows.Forms.Label
+    $introLabel.Location = New-Object System.Drawing.Point -ArgumentList 22, 18
+    $introLabel.Size = New-Object System.Drawing.Size -ArgumentList 676, 76
+    $introLabel.Font = New-Object System.Drawing.Font -ArgumentList "Segoe UI", 11
+    $introLabel.Text = $Intro
+    $form.Controls.Add($introLabel)
+
+    $detailsBox = New-Object System.Windows.Forms.TextBox
+    $detailsBox.Location = New-Object System.Drawing.Point -ArgumentList 24, 102
+    $detailsBox.Size = New-Object System.Drawing.Size -ArgumentList 672, 150
+    $detailsBox.Multiline = $true
+    $detailsBox.ReadOnly = $true
+    $detailsBox.ScrollBars = "Vertical"
+    $detailsBox.BackColor = [System.Drawing.Color]::FromArgb(246, 248, 250)
+    $detailsBox.ForeColor = [System.Drawing.Color]::FromArgb(35, 47, 62)
+    $detailsBox.Font = New-Object System.Drawing.Font -ArgumentList "Consolas", 9
+    $detailsBox.Text = $Details
+    $form.Controls.Add($detailsBox)
+
+    $footerLabel = New-Object System.Windows.Forms.Label
+    $footerLabel.Location = New-Object System.Drawing.Point -ArgumentList 24, 266
+    $footerLabel.Size = New-Object System.Drawing.Size -ArgumentList 672, 82
+    $footerLabel.ForeColor = [System.Drawing.Color]::FromArgb(65, 78, 92)
+    $footerLabel.Text = $Footer
+    $form.Controls.Add($footerLabel)
+
+    $repairButton = New-Object System.Windows.Forms.Button
+    $repairButton.Location = New-Object System.Drawing.Point -ArgumentList 238, 366
+    $repairButton.Size = New-Object System.Drawing.Size -ArgumentList 180, 40
+    $repairButton.Text = $RepairText
+    $repairButton.BackColor = [System.Drawing.Color]::FromArgb(225, 240, 231)
+    $repairButton.DialogResult = [System.Windows.Forms.DialogResult]::Yes
+    $repairButton.Visible = $AllowRepair
+    $form.Controls.Add($repairButton)
+
+    $retryButton = New-Object System.Windows.Forms.Button
+    $retryButton.Location = New-Object System.Drawing.Point -ArgumentList 432, 366
+    $retryButton.Size = New-Object System.Drawing.Size -ArgumentList 140, 40
+    $retryButton.Text = "Retry checks"
+    $retryButton.DialogResult = [System.Windows.Forms.DialogResult]::OK
+    $form.Controls.Add($retryButton)
+
+    $cancelButton = New-Object System.Windows.Forms.Button
+    $cancelButton.Location = New-Object System.Drawing.Point -ArgumentList 586, 366
+    $cancelButton.Size = New-Object System.Drawing.Size -ArgumentList 110, 40
+    $cancelButton.Text = "Cancel"
+    $cancelButton.DialogResult = [System.Windows.Forms.DialogResult]::Cancel
+    $form.Controls.Add($cancelButton)
+    $form.AcceptButton = if ($AllowRepair) { $repairButton } else { $retryButton }
+    $form.CancelButton = $cancelButton
+    $form.Add_Shown({ $form.Activate() })
+    try {
+        $answer = $form.ShowDialog()
+        if ($answer -eq [System.Windows.Forms.DialogResult]::Yes -and $AllowRepair) { return "Repair" }
+        if ($answer -eq [System.Windows.Forms.DialogResult]::OK) { return "Retry" }
+        return "Cancel"
+    } finally {
+        $form.Dispose()
+    }
+}
+'@
+. ([ScriptBlock]::Create($startupDiagnosticsText))
 
 $PreserveItems = @("AppData", "MediaContent", "SlideContent", "Recordings", "browser")
 $StageDir = ""
@@ -708,6 +953,63 @@ function ConvertTo-LocalizationOverride([string]$ShippedPath, [string]$Preserved
     }
 }
 
+# Diagnose foreign conflicts before interrupting a working service. A healthy
+# existing Illumina listener is expected; an unresponsive Illumina listener can
+# be stopped only after explicit consent and is restarted if setup is cancelled.
+$existingPortalHealthy = Test-IlluminaPortal $PortalUrl
+$preflightConflicts = @(Get-IlluminaPortConflict -IlluminaExePath $AppExe -IncludeIlluminaOwned:(-not $existingPortalHealthy))
+while ($preflightConflicts.Count -gt 0) {
+    $details = Format-IlluminaConflict $preflightConflicts
+    Write-InstallLog "WARNING" "Pre-swap network check found a conflict: $details"
+    $repairable = @($preflightConflicts | Where-Object { -not $_.CanRepair }).Count -eq 0
+    $footer = if ($repairable) {
+        "Repair and continue stops only the stale Illumina backend identified above, then repeats every check before replacing application files. Retry checks makes no changes. Cancel safely returns to the existing installation."
+    } else {
+        "This conflict belongs to another application or Windows. Illumina will not stop it or change its settings. Please resolve it with your administrator or support person and choose Retry checks, or Cancel with the existing installation and church content preserved."
+    }
+    $choice = Show-IlluminaRecoveryDialog `
+        -Title "Illumina setup is here to help" `
+        -Intro "Thank you for serving the Lord with Illumina. Before replacing any application files, we found a network conflict that needs your attention." `
+        -Details $details `
+        -Footer $footer `
+        -AllowRepair:$repairable `
+        -RepairText "Repair and continue"
+    if ($choice -eq "Repair") {
+        Invoke-IlluminaSafeRepair $preflightConflicts $AppExe
+        if ($HadPreviousInstallation) { $PreviousSessionStopped = $true }
+        Write-InstallLog "INFO" "The operator approved stopping the identified stale Illumina backend; repeating preflight."
+    } elseif ($choice -eq "Cancel") {
+        Write-InstallLog "INFO" "Setup cancelled at the pre-swap network check; no application files were replaced."
+        $previousReady = $false
+        if ($PreviousSessionStopped -and $HadPreviousInstallation) {
+            $previousReady = Restart-PreviousInstallation
+        } elseif ($HadPreviousInstallation) {
+            $previousReady = $existingPortalHealthy
+        }
+        $cancelMessage = if ($HadPreviousInstallation) {
+            if ($previousReady) {
+                "Setup has been cancelled safely. Your existing Illumina installation is ready to continue serving, and no application files or church content were replaced."
+            } else {
+                "Setup has been cancelled before any application files were replaced. Open 'Illumina Portal' to continue with the existing installation; if it does not answer, use 'Restart Illumina (only if frozen)' or contact your Illumina support person."
+            }
+        } else {
+            "Setup has been cancelled before installing Illumina. No application files were installed. After resolving the network conflict, run setup again and we will be ready to help."
+        }
+        Write-Host "`n$cancelMessage" -ForegroundColor Yellow
+        Add-Type -AssemblyName System.Windows.Forms
+        [System.Windows.Forms.MessageBox]::Show(
+            "$cancelMessage`n`nThank you for your faithful service. May God bless the worship service.",
+            "Illumina setup paused safely",
+            [System.Windows.Forms.MessageBoxButtons]::OK,
+            [System.Windows.Forms.MessageBoxIcon]::Information) | Out-Null
+        $SetupCompleted = $true
+        if ($StageDir -and (Test-Path $StageDir)) { Remove-Item $StageDir -Recurse -Force -ErrorAction SilentlyContinue }
+        exit 0
+    }
+    $existingPortalHealthy = Test-IlluminaPortal $PortalUrl
+    $preflightConflicts = @(Get-IlluminaPortConflict -IlluminaExePath $AppExe -IncludeIlluminaOwned:(-not $existingPortalHealthy))
+}
+
 # The release has already been extracted and validated. Only now pause the old
 # session and move machine state into the staged build. The previous application
 # remains at RollbackDir until every later setup step succeeds.
@@ -1008,9 +1310,74 @@ $obj | ConvertTo-Json -Depth 10 | Set-Content $overridesPath -Encoding UTF8
 # ---------------- [8/9] Helpers + shortcuts ---------------------------------
 Log "[8/9] Writing the everyday shortcuts..."
 $AppExe = "$InstallDir\Illumina.exe"
+Set-Content "$InstallDir\startup-diagnostics.ps1" $startupDiagnosticsText -Encoding UTF8
+
+$portalScript = @'
+$ErrorActionPreference = "Stop"
+$root = Split-Path $MyInvocation.MyCommand.Path -Parent
+$starter = Join-Path $root "start-backend.ps1"
+$portalUrl = "__PORTAL_URL__"
+$browser = "__CHROME_EXE__"
+$startupLog = Join-Path $root "AppData\logs\backend-startup.log"
+. (Join-Path $root "startup-diagnostics.ps1")
+function Write-PortalLog([string]$Message) {
+    try {
+        New-Item -ItemType Directory -Path (Split-Path $startupLog) -Force | Out-Null
+        Add-Content -Path $startupLog -Value "$(Get-Date -Format 'yyyy-MM-dd HH:mm:ss.fff') Portal launcher: $Message" -Encoding UTF8
+    } catch { }
+}
+
+$healthy = Wait-IlluminaPortal $portalUrl 12
+$lastError = ""
+while (-not $healthy) {
+    $conflicts = @(Get-IlluminaPortConflict -IlluminaExePath (Join-Path $root "Illumina.exe") -IncludeIlluminaOwned)
+    $repairable = @($conflicts | Where-Object { -not $_.CanRepair }).Count -eq 0
+    $details = Format-IlluminaConflict $conflicts
+    if ($lastError) { $details = "Last restart attempt: $lastError`r`n`r`n$details" }
+    $footer = if ($repairable) {
+        "Repair and retry restarts only Illumina. Your settings and church content stay safe. You can also retry the checks or cancel without changing anything."
+    } else {
+        "This conflict belongs to another application or Windows, so Illumina will not change it. Please share these details with your administrator or Illumina support person, then choose Retry checks. Cancel makes no changes."
+    }
+    $choice = Show-IlluminaRecoveryDialog `
+        -Title "Illumina is here to help" `
+        -Intro "Thank you for serving the Lord with Illumina. The Portal has not answered yet, but we can work through this together." `
+        -Details $details `
+        -Footer $footer `
+        -AllowRepair:$repairable
+    if ($choice -eq "Cancel") {
+        Write-PortalLog "The operator cancelled Portal recovery; no repair was attempted."
+        exit 0
+    }
+    if ($choice -eq "Retry") {
+        $healthy = Wait-IlluminaPortal $portalUrl 5
+        continue
+    }
+    try {
+        Write-PortalLog "The operator approved a safe Illumina backend restart."
+        & $starter -Silent
+        $healthy = Wait-IlluminaPortal $portalUrl 5
+        if ($healthy) { Write-PortalLog "The backend recovered and answered at $portalUrl." }
+        else { $lastError = "Illumina still did not answer at $portalUrl." }
+    } catch {
+        $lastError = $_.Exception.Message
+        Write-PortalLog "Recovery attempt did not complete: $lastError"
+    }
+}
+
+if ($browser -and (Test-Path $browser)) {
+    Start-Process -FilePath $browser -ArgumentList "--app=$portalUrl"
+} else {
+    Start-Process $portalUrl
+}
+'@
+$portalScript = $portalScript -replace '__PORTAL_URL__', $PortalUrl
+$portalScript = $portalScript -replace '__CHROME_EXE__', $ChromeExe
+Set-Content "$InstallDir\open-portal.ps1" $portalScript -Encoding UTF8
 
 # The Backend Manager: the logon task and emergency Restart shortcut run this
-# exact script. Startup diagnostics are best-effort and never block the app.
+# exact script. Diagnostics protect other applications and success requires a
+# real portal response; setup and the Portal launcher use the same shared checks.
 $backendScript = @'
 param([switch]$Silent)
 $ErrorActionPreference = "Stop"
@@ -1051,17 +1418,50 @@ function Write-StartupFailure([int]$ExitCode, [string]$Message) {
     }
 }
 
+function Assert-IlluminaPortsClear {
+    while ($true) {
+        $conflicts = @(Get-IlluminaPortConflict -IlluminaExePath $app)
+        if ($conflicts.Count -eq 0) { return }
+        $details = Format-IlluminaConflict $conflicts
+        Write-StartupLog "Startup preflight found a conflict:`r`n$details"
+        if ($Silent) { throw "Illumina cannot open a required network port. $details" }
+        $choice = Show-IlluminaRecoveryDialog `
+            -Title "Illumina restart needs attention" `
+            -Intro "Thank you for serving the Lord with Illumina. We found a network conflict before restarting the backend." `
+            -Details $details `
+            -Footer "Illumina will not stop another application or change Windows networking. Please resolve the conflict with your administrator or support person, then choose Retry checks. Cancel leaves the current installation and church content untouched."
+        if ($choice -eq "Retry") { continue }
+        Write-StartupLog "The operator cancelled the restart after the port preflight."
+        exit 0
+    }
+}
+
+$diagnosticsLoaded = $false
 try {
     Write-StartupLog "Backend start requested$(if ($Silent) { ' by the logon/update task' } else { ' by the recovery shortcut' })."
-    Get-Process -Name Illumina -ErrorAction SilentlyContinue | Stop-Process -Force
-    Start-Sleep -Seconds 1
-    $process = Start-Process -FilePath $app -WorkingDirectory (Split-Path $app) -WindowStyle Hidden -PassThru
+    . (Join-Path (Split-Path $app) "startup-diagnostics.ps1")
+    $diagnosticsLoaded = $true
+    Assert-IlluminaPortsClear
+    $expectedAppPath = [IO.Path]::GetFullPath($app)
+    Get-Process -Name Illumina -ErrorAction SilentlyContinue |
+        Where-Object { $_.Path -and [IO.Path]::GetFullPath($_.Path) -ieq $expectedAppPath } |
+        Stop-Process -Force
     Start-Sleep -Seconds 2
-    if ($process.HasExited) {
-        Write-StartupFailure $process.ExitCode "Illumina.exe exited within two seconds of launch."
-        throw "Illumina.exe exited during startup with code $($process.ExitCode)."
+    Assert-IlluminaPortsClear
+    $process = Start-Process -FilePath $app -WorkingDirectory (Split-Path $app) -WindowStyle Hidden -PassThru
+    $healthy = Wait-IlluminaPortal "https://localhost" 45 $process
+    if (-not $healthy) {
+        $process.Refresh()
+        $exitCode = if ($process.HasExited) { $process.ExitCode } else { -1 }
+        $message = if ($process.HasExited) {
+            "Illumina.exe exited during startup with code $exitCode."
+        } else {
+            "Illumina.exe started (PID $($process.Id)) but did not answer at https://localhost within 45 seconds."
+        }
+        Write-StartupFailure $exitCode $message
+        throw $message
     }
-    Write-StartupLog "Illumina.exe started successfully (PID $($process.Id))."
+    Write-StartupLog "Illumina.exe is healthy at https://localhost (PID $($process.Id))."
 
     # Run as the real AVA account so an FFmpeg ACL/security failure is visible
     # in the same log rather than surfacing later as a camera-detection error.
@@ -1071,7 +1471,7 @@ try {
             if ($LASTEXITCODE -ne 0) { throw "ffmpeg -version returned exit code $LASTEXITCODE." }
             Write-StartupLog "FFmpeg launch check passed: $ffmpegVersion"
         } catch {
-            Write-StartupLog "WARNING: FFmpeg launch check failed: $($_.Exception.Message) Check its execute ACL and Windows security software; Illumina will continue starting."
+            Write-StartupLog "WARNING: FFmpeg launch check failed: $($_.Exception.Message) Check its execute ACL and Windows security software; Illumina will continue running."
         }
     }
 } catch {
@@ -1079,11 +1479,16 @@ try {
     Write-StartupLog "ERROR: Backend start failed: $($_.Exception.Message)"
     if (-not $Silent) {
         Add-Type -AssemblyName System.Windows.Forms
+        $details = if ($diagnosticsLoaded) {
+            Format-IlluminaConflict @(Get-IlluminaPortConflict -IlluminaExePath $app -IncludeIlluminaOwned)
+        } else {
+            "The shared startup diagnostic could not be loaded. Please run the elevated Illumina installer to repair the installation."
+        }
         [System.Windows.Forms.MessageBox]::Show(
-            "Illumina could not start.$([Environment]::NewLine)$([Environment]::NewLine)$($_.Exception.Message)$([Environment]::NewLine)$([Environment]::NewLine)Please check $startupLog",
-            "Illumina startup problem",
+            "Thank you for serving with Illumina. The backend needs attention before it can serve the worship service.$([Environment]::NewLine)$([Environment]::NewLine)$($_.Exception.Message)$([Environment]::NewLine)$([Environment]::NewLine)$details$([Environment]::NewLine)$([Environment]::NewLine)Please share these details and the log below with your Illumina support person. Your settings and church content remain preserved.$([Environment]::NewLine)$([Environment]::NewLine)$startupLog",
+            "Illumina is here to help",
             [System.Windows.Forms.MessageBoxButtons]::OK,
-            [System.Windows.Forms.MessageBoxIcon]::Error
+            [System.Windows.Forms.MessageBoxIcon]::Warning
         ) | Out-Null
     }
     throw
@@ -1092,8 +1497,8 @@ try {
 if (-not $Silent) {
     Add-Type -AssemblyName System.Windows.Forms
     [System.Windows.Forms.MessageBox]::Show(
-        "The Illumina backend is now running in the background.`n`nPlease double-click the 'Illumina Portal' shortcut on your desktop to open the control panel.",
-        "Illumina AVA PC",
+        "Illumina is ready to serve, and the Portal health check has passed.`n`nThank you for your faithful service. May God bless the worship service.`n`nDouble-click 'Illumina Portal' on the desktop to open the control panel.",
+        "Illumina is ready",
         [System.Windows.Forms.MessageBoxButtons]::OK,
         [System.Windows.Forms.MessageBoxIcon]::Information
     ) | Out-Null
@@ -1131,10 +1536,10 @@ New-ScheduledTask -Action $updateAction -Principal $updatePrincipal -Settings $u
     -Description "Downloads and installs the trusted Illumina release requested by the operator." |
     Register-ScheduledTask -TaskName $UpdateTaskName -Force | Out-Null
 
-$portalTarget = if ($ChromeExe) { $ChromeExe } else { "$env:SystemRoot\explorer.exe" }
-$portalArguments = if ($ChromeExe) { "--app=$PortalUrl" } else { $PortalUrl }
+$portalTarget = $PsExe
+$portalArguments = "-NoProfile -STA -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$InstallDir\open-portal.ps1`""
 $backendAction = New-ScheduledTaskAction -Execute $PsExe `
-    -Argument "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$InstallDir\start-backend.ps1`" -Silent"
+    -Argument "-NoProfile -STA -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$InstallDir\start-backend.ps1`" -Silent"
 $backendPrincipal = New-ScheduledTaskPrincipal -UserId $HumanUser -LogonType Interactive -RunLevel Limited
 $backendTrigger = New-ScheduledTaskTrigger -AtLogOn -User $HumanUser
 $backendSettings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable `
@@ -1227,7 +1632,7 @@ $portal.Save()
 $restartShortcutPath = "$ShortcutDesktop\Restart Illumina (only if frozen).lnk"
 $restart = $Wsh.CreateShortcut($restartShortcutPath)
 $restart.TargetPath   = $PsExe
-$restart.Arguments    = "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$InstallDir\start-backend.ps1`""
+$restart.Arguments    = "-NoProfile -STA -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$InstallDir\start-backend.ps1`""
 $restart.IconLocation = "shell32.dll,238" # Refresh/Restart icon
 $restart.Save()
 
@@ -1246,6 +1651,7 @@ if ($useAvaUser) {
     $registeredPortalTask = Get-ScheduledTask -TaskName $PortalTaskName -ErrorAction SilentlyContinue
     if (-not $registeredPortalTask -or $registeredPortalTask.Triggers.Count -eq 0 -or
         $registeredPortalTask.Actions[0].Execute -ne $portalTarget -or
+        $registeredPortalTask.Actions[0].Arguments -notlike "*$InstallDir\open-portal.ps1*" -or
         $registeredPortalTask.Principal.LogonType -ne "Interactive" -or
         $registeredPortalTask.Principal.RunLevel -ne "Limited") {
         throw "Illumina could not verify the automatic Portal task's action, logon trigger, and limited interactive account."
@@ -1309,13 +1715,25 @@ if (-not $useAvaUser) {
         Start-Process explorer.exe -ArgumentList "`"$portalShortcutPath`""
         Log "Launch check passed - Illumina Portal is open at $PortalUrl."
     } else {
-        Install-Warning "  Illumina did not answer at $PortalUrl. Open 'Illumina Portal' after checking AppData/logs."
+        $startupDetails = Format-IlluminaConflict @(Get-IlluminaPortConflict -IlluminaExePath $AppExe -IncludeIlluminaOwned)
+        Install-Warning "  Illumina did not answer at $PortalUrl. $startupDetails"
+        Add-Type -AssemblyName System.Windows.Forms
+        [System.Windows.Forms.MessageBox]::Show(
+            "Thank you for serving the Lord with Illumina. Installation finished, but the Portal health check still needs attention.`n`n$startupDetails`n`nOpen 'Illumina Portal' on the desktop. Its recovery helper will explain the next safe step. Your settings and church content are preserved.`n`nInstaller log: $script:InstallLog",
+            "Illumina startup care",
+            [System.Windows.Forms.MessageBoxButtons]::OK,
+            [System.Windows.Forms.MessageBoxIcon]::Warning) | Out-Null
     }
 }
 
+$setupHeading = if (-not $useAvaUser -and -not $portalOpened) {
+    "Illumina $($Release.tag_name) is installed - startup care is ready"
+} else {
+    "Congratulations - Illumina $($Release.tag_name) is ready!"
+}
 Write-Host ""
 Write-Host "==================================================" -ForegroundColor Cyan
-Write-Host "   Congratulations - Illumina $($Release.tag_name) is ready!" -ForegroundColor Green
+Write-Host "   $setupHeading" -ForegroundColor Green
 Write-Host "==================================================" -ForegroundColor Cyan
 Write-Host "   AVA PC Account: $HumanUser$(if ($useAvaUser) { ' (dedicated standard account)' } else { ' (this PC''s existing account)' })"
 Write-Host "   Auto sign-in  : $(if ($autoLoginOn) { 'configured' } else { 'off - normal logon screen' })"
