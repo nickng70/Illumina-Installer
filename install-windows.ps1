@@ -282,18 +282,67 @@ function Wait-IlluminaPortal {
     param(
         [string]$PortalUrl = "https://localhost",
         [int]$TimeoutSeconds = 45,
-        [System.Diagnostics.Process]$Process
+        [System.Diagnostics.Process]$Process,
+        [object]$ProgressForm
     )
-    $deadline = (Get-Date).AddSeconds($TimeoutSeconds)
+    $started = Get-Date
+    $deadline = $started.AddSeconds($TimeoutSeconds)
     while ((Get-Date) -lt $deadline) {
         if ($Process) {
             $Process.Refresh()
             if ($Process.HasExited) { return $false }
         }
+        if ($ProgressForm -and -not $ProgressForm.IsDisposed) {
+            $elapsed = [int]((Get-Date) - $started).TotalSeconds
+            $ProgressForm.Tag.Text = "Cold starts can take up to a minute. The Portal will open automatically. ($elapsed seconds)"
+            [System.Windows.Forms.Application]::DoEvents()
+        }
         if (Test-IlluminaPortal $PortalUrl) { return $true }
         Start-Sleep -Seconds 1
     }
     return $false
+}
+
+function New-IlluminaStartupProgressForm {
+    Add-Type -AssemblyName System.Windows.Forms
+    Add-Type -AssemblyName System.Drawing
+    $form = New-Object System.Windows.Forms.Form
+    $form.Text = "Illumina is starting"
+    $form.StartPosition = "CenterScreen"
+    $form.FormBorderStyle = "FixedDialog"
+    $form.ControlBox = $false
+    $form.MaximizeBox = $false
+    $form.MinimizeBox = $false
+    $form.ShowInTaskbar = $true
+    $form.TopMost = $true
+    $form.ClientSize = New-Object System.Drawing.Size -ArgumentList 560, 170
+    $form.Font = New-Object System.Drawing.Font -ArgumentList "Segoe UI", 10
+    $form.BackColor = [System.Drawing.Color]::White
+
+    $titleLabel = New-Object System.Windows.Forms.Label
+    $titleLabel.Location = New-Object System.Drawing.Point -ArgumentList 24, 20
+    $titleLabel.Size = New-Object System.Drawing.Size -ArgumentList 512, 32
+    $titleLabel.Font = New-Object System.Drawing.Font -ArgumentList "Segoe UI", 13
+    $titleLabel.Text = "Starting Illumina..."
+    $form.Controls.Add($titleLabel)
+
+    $statusLabel = New-Object System.Windows.Forms.Label
+    $statusLabel.Location = New-Object System.Drawing.Point -ArgumentList 26, 60
+    $statusLabel.Size = New-Object System.Drawing.Size -ArgumentList 508, 48
+    $statusLabel.ForeColor = [System.Drawing.Color]::FromArgb(65, 78, 92)
+    $statusLabel.Text = "Cold starts can take up to a minute. The Portal will open automatically. (0 seconds)"
+    $form.Tag = $statusLabel
+    $form.Controls.Add($statusLabel)
+
+    $progress = New-Object System.Windows.Forms.ProgressBar
+    $progress.Location = New-Object System.Drawing.Point -ArgumentList 26, 120
+    $progress.Size = New-Object System.Drawing.Size -ArgumentList 508, 12
+    $progress.Style = "Marquee"
+    $progress.MarqueeAnimationSpeed = 25
+    $form.Controls.Add($progress)
+
+    $form.Show()
+    return $form
 }
 
 function Show-IlluminaRecoveryDialog {
@@ -1563,14 +1612,36 @@ function Write-PortalLog([string]$Message) {
         Add-Content -Path $startupLog -Value "$(Get-Date -Format 'yyyy-MM-dd HH:mm:ss.fff') Portal launcher: $Message" -Encoding UTF8
     } catch { }
 }
+function Wait-PortalWithProgress([int]$TimeoutSeconds) {
+    $progressForm = New-IlluminaStartupProgressForm
+    try {
+        return Wait-IlluminaPortal -PortalUrl $portalUrl -TimeoutSeconds $TimeoutSeconds -ProgressForm $progressForm
+    } finally {
+        if ($progressForm -and -not $progressForm.IsDisposed) {
+            $progressForm.Close()
+            $progressForm.Dispose()
+        }
+    }
+}
 
-$healthy = Wait-IlluminaPortal $portalUrl 12
+Write-PortalLog "Waiting up to 45 seconds for the Portal during normal startup."
+$healthy = Wait-PortalWithProgress 45
+if ($healthy) {
+    Write-PortalLog "The Portal answered during normal startup."
+} else {
+    Write-PortalLog "The Portal did not answer within the 45-second startup grace period."
+}
 $lastError = ""
 while (-not $healthy) {
+    if (Test-IlluminaPortal $portalUrl) {
+        $healthy = $true
+        Write-PortalLog "The Portal answered on the final check before recovery was shown."
+        break
+    }
     $conflicts = @(Get-IlluminaPortConflict -IlluminaExePath (Join-Path $root "Illumina.exe") -IncludeIlluminaOwned -IncludeFirewall)
     $systemRepair = @($conflicts | Where-Object CanElevateRepair).Count -gt 0
     $repairable = @($conflicts | Where-Object { -not $_.CanRepair -and -not $_.CanElevateRepair }).Count -eq 0
-    $details = Format-IlluminaConflict $conflicts
+    $details = Format-IlluminaConflict $conflicts "Illumina has not responded yet. No conflicting listener, excluded port range, or firewall problem was detected. Illumina may still be starting, or its backend may have stopped. Retry checks is safe; if startup remains stuck, Repair and retry restarts only Illumina."
     if ($lastError) { $details = "Last restart attempt: $lastError`r`n`r`n$details" }
     $footer = if ($systemRepair -and $repairable) {
         "Review system repair shows the exact Windows changes and asks for confirmation. Windows may request administrator permission. Only the listed Windows repairs are applied. Cancel makes no changes."
@@ -1579,6 +1650,7 @@ while (-not $healthy) {
     } else {
         "This conflict needs manual resolution. Close or reconfigure any third-party application named above, or share the diagnostic details with your administrator or Illumina support person, then choose Retry checks. Cancel makes no changes."
     }
+    Write-PortalLog "Displaying Portal recovery. Detected conflicts: $(@($conflicts).Count)."
     $choice = Show-IlluminaRecoveryDialog `
         -Title "Illumina is here to help" `
         -Intro "The Portal has not answered yet, but we can work through this together." `
@@ -1591,7 +1663,10 @@ while (-not $healthy) {
         exit 0
     }
     if ($choice -eq "Retry") {
-        $healthy = Wait-IlluminaPortal $portalUrl 5
+        Write-PortalLog "The operator chose Retry checks; waiting up to 12 more seconds."
+        $healthy = Wait-PortalWithProgress 12
+        if ($healthy) { Write-PortalLog "The Portal answered after Retry checks." }
+        else { Write-PortalLog "The Portal still did not answer after Retry checks." }
         continue
     }
     try {
@@ -1608,9 +1683,12 @@ while (-not $healthy) {
         }
         Write-PortalLog "The operator approved a safe Illumina backend restart."
         & $starter -Silent
-        $healthy = Wait-IlluminaPortal $portalUrl 5
+        $healthy = Wait-PortalWithProgress 10
         if ($healthy) { Write-PortalLog "The backend recovered and answered at $portalUrl." }
-        else { $lastError = "Illumina still did not answer at $portalUrl." }
+        else {
+            $lastError = "Illumina still did not answer at $portalUrl."
+            Write-PortalLog $lastError
+        }
     } catch {
         $lastError = $_.Exception.Message
         Write-PortalLog "Recovery attempt did not complete: $lastError"
