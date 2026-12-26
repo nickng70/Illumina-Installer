@@ -511,7 +511,14 @@ function Invoke-IlluminaNetworkingRepairAll {
                 $messages.Add("Removed TCP exclusion $($repair.RangeStart)-$($repair.RangeEnd). Restore with: netsh interface ipv4 add excludedportrange protocol=tcp startport=$($repair.RangeStart) numberofports=$count")
             }
             "RestartWinnat" {
-                Restart-Service -Name winnat -Force -ErrorAction Stop
+                $stopOutput = & net.exe stop winnat /y 2>&1
+                if ($LASTEXITCODE -ne 0) {
+                    throw "Could not stop Windows NAT (winnat) to release the dynamic TCP exclusion: $stopOutput"
+                }
+                $startOutput = & net.exe start winnat 2>&1
+                if ($LASTEXITCODE -ne 0) {
+                    throw "Windows NAT was stopped but could not be started again: $startOutput. Please run 'net start winnat' as administrator to restore Windows NAT, Hyper-V, Docker, and WSL networking."
+                }
                 $messages.Add("Restarted Windows NAT (winnat) to rebuild dynamic TCP exclusions.")
             }
             "RepairFirewall" {
