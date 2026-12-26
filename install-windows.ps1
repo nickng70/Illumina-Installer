@@ -949,6 +949,33 @@ if (Test-Path $runtimeUserFile) {
 $isFreshInstall = -not ((Test-Path "$InstallDir\Illumina.exe") -or
     (Test-Path "$InstallDir\AppData\AppSettingsOverrides.json"))
 
+if ($isFreshInstall) {
+    # A fresh PC should start with the same published corpus as every other
+    # PC, including the web articles and their update baseline. Repairs never
+    # enter this block, so existing crawls and church edits remain preserved.
+    $contentZip = Join-Path $env:TEMP "illumina-content-pack.zip"
+    $contentManifest = Join-Path $env:TEMP "illumina-content-manifest.json"
+    try {
+        $packAsset = $Release.assets | Where-Object { $_.name -eq "content-pack.zip" } | Select-Object -First 1
+        $manifestAsset = $Release.assets | Where-Object { $_.name -eq "content-manifest.json" } | Select-Object -First 1
+        if (-not $packAsset -or -not $manifestAsset) {
+            Install-Warning "The release has no complete library pack. Illumina will offer it after installation instead."
+        } else {
+            Log "Adding the published hymn, Bible, and article library..."
+            Invoke-WebRequest -Uri $packAsset.url -Headers @{ Authorization = "Bearer $Token"; Accept = "application/octet-stream" } -OutFile $contentZip
+            Invoke-WebRequest -Uri $manifestAsset.url -Headers @{ Authorization = "Bearer $Token"; Accept = "application/octet-stream" } -OutFile $contentManifest
+            Expand-Archive -Path $contentZip -DestinationPath $StageDir -Force
+            New-Item -ItemType Directory -Path (Join-Path $StageDir "AppData") -Force | Out-Null
+            Copy-Item $contentManifest (Join-Path $StageDir "AppData\content-manifest.applied.json") -Force
+            Log "Published library and update baseline are ready."
+        }
+    } catch {
+        Install-Warning "The published library could not be added now. Illumina will download it after installation if needed. $_"
+    } finally {
+        Remove-Item $contentZip,$contentManifest -Force -ErrorAction SilentlyContinue
+    }
+}
+
 $updateExistingSetup = $false
 if ((Test-Path "$InstallDir\Illumina.exe") -and $previousRuntimeUser) {
     Write-Host "  Welcome back! Illumina is already installed on this PC." -ForegroundColor Cyan
