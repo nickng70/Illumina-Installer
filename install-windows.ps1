@@ -482,12 +482,14 @@ function Write-IlluminaNetworkRepairStatus {
 function Invoke-IlluminaNetworkingRepairAll {
     param(
         [string]$IlluminaExePath,
-        [string]$RootPath
+        [string]$RootPath,
+        [string[]]$RepairActions = @()
     )
     if (-not (Test-IlluminaAdministrator)) { throw "Administrator permission is required for Windows network repairs." }
     $messages = New-Object System.Collections.Generic.List[string]
     $conflicts = @(Get-IlluminaPortConflict -IlluminaExePath $IlluminaExePath -IncludeFirewall)
     $repairs = @($conflicts | Where-Object CanElevateRepair |
+        Where-Object { $RepairActions.Count -eq 0 -or $RepairActions -contains $_.RepairAction } |
         Sort-Object -Property RepairAction,RangeStart,RangeEnd -Unique)
     foreach ($repair in $repairs) {
         switch ($repair.RepairAction) {
@@ -522,10 +524,14 @@ function Invoke-IlluminaNetworkingRepairAll {
                 $messages.Add("Restarted Windows NAT (winnat) to rebuild dynamic TCP exclusions.")
             }
             "RepairFirewall" {
-                Remove-NetFirewallRule -DisplayName "Illumina App" -ErrorAction SilentlyContinue
-                New-NetFirewallRule -DisplayName "Illumina App" -Direction Inbound -Program $IlluminaExePath `
-                    -Protocol TCP -Action Allow -Profile Any -Enabled True -ErrorAction Stop | Out-Null
-                $messages.Add("Recreated the 'Illumina App' inbound TCP Allow rule for $IlluminaExePath.")
+                if (-not (Test-Path $IlluminaExePath -PathType Leaf)) {
+                    $messages.Add("The 'Illumina App' firewall rule will be created after the application files are installed.")
+                } else {
+                    Remove-NetFirewallRule -DisplayName "Illumina App" -ErrorAction SilentlyContinue
+                    New-NetFirewallRule -DisplayName "Illumina App" -Direction Inbound -Program $IlluminaExePath `
+                        -Protocol TCP -Action Allow -Profile Any -Enabled True -ErrorAction Stop | Out-Null
+                    $messages.Add("Recreated the 'Illumina App' inbound TCP Allow rule for $IlluminaExePath.")
+                }
             }
         }
         Write-IlluminaNetworkRepairStatus $RootPath $true ($messages -join "`n")
@@ -543,7 +549,9 @@ function Invoke-IlluminaSystemRepair {
     )
     if (-not @($Conflicts | Where-Object CanElevateRepair)) { return }
     if (Test-IlluminaAdministrator) {
-        $messages = Invoke-IlluminaNetworkingRepairAll $IlluminaExePath $RootPath
+        $repairActions = @($Conflicts | Where-Object CanElevateRepair |
+            Select-Object -ExpandProperty RepairAction -Unique)
+        $messages = Invoke-IlluminaNetworkingRepairAll $IlluminaExePath $RootPath $repairActions
         Write-IlluminaNetworkRepairStatus $RootPath $true ($messages -join "`n")
         return
     }
