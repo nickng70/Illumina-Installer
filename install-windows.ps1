@@ -350,7 +350,7 @@ function Show-IlluminaRecoveryDialog {
         [string]$Title = "Illumina startup care",
         [string]$Intro = "A startup check needs your attention.",
         [string]$Details = "",
-        [string]$Footer = "Choose Retry checks after resolving the conflict, or Cancel to make no further changes.",
+        [string]$Footer = "Choose I'll fix it myself after resolving the conflict, or Cancel to make no further changes.",
         [switch]$AllowRepair,
         [string]$RepairText = "Repair and retry"
     )
@@ -406,7 +406,7 @@ function Show-IlluminaRecoveryDialog {
     $retryButton = New-Object System.Windows.Forms.Button
     $retryButton.Location = New-Object System.Drawing.Point -ArgumentList 432, 366
     $retryButton.Size = New-Object System.Drawing.Size -ArgumentList 140, 40
-    $retryButton.Text = "Retry checks"
+    $retryButton.Text = "I'll fix it myself"
     $retryButton.DialogResult = [System.Windows.Forms.DialogResult]::OK
     $form.Controls.Add($retryButton)
 
@@ -567,9 +567,9 @@ function Invoke-IlluminaConsentedSystemRepair {
     if (-not $summary) { return $false }
     $choice = Show-IlluminaRecoveryDialog `
         -Title "Review Windows network changes" `
-        -Intro "Illumina can attempt the following supported repairs. Review the impact before allowing any changes." `
+        -Intro "Illumina can help with the following supported repairs. Please review the impact before allowing any changes." `
         -Details $summary `
-        -Footer "Choose Allow changes to continue. Windows may request administrator permission. Cancel returns without applying these repairs." `
+        -Footer "Choose Allow changes when you are ready. Windows may request administrator permission. Cancel returns safely without applying these repairs." `
         -AllowRepair `
         -RepairText "Allow changes"
     if ($choice -ne "Repair") { return $false }
@@ -936,9 +936,11 @@ $isFreshInstall = -not ((Test-Path "$InstallDir\Illumina.exe") -or
 
 $updateExistingSetup = $false
 if ((Test-Path "$InstallDir\Illumina.exe") -and $previousRuntimeUser) {
-    Write-Host "  An existing Illumina installation was detected (runtime account: $previousRuntimeUser)." -ForegroundColor Cyan
+    Write-Host "  Welcome back! Illumina is already installed on this PC." -ForegroundColor Cyan
+    Write-Host "  Choose Update / repair to maintain it or prepare one-tap software updates."
+    Write-Host "  Your settings and church content will be kept (runtime account: $previousRuntimeUser)."
     Write-Host ""
-    Write-Host "  [1] Update / repair this installation (keep its account and sign-in behavior)"
+    Write-Host "  [1] Update / repair this installation (Recommended)"
     Write-Host "  [2] Change the installation type"
     $repairMode = Read-Host "`n  Select setup action (press ENTER for 1)"
     $updateExistingSetup = ($repairMode -ne '2')
@@ -1240,27 +1242,30 @@ while ($preflightConflicts.Count -gt 0) {
     $details = Format-IlluminaConflict $preflightConflicts
     Write-InstallLog "WARNING" "Pre-swap network check found a conflict: $details"
     $systemRepair = @($preflightConflicts | Where-Object CanElevateRepair).Count -gt 0
-    $repairable = @($preflightConflicts | Where-Object { -not $_.CanRepair -and -not $_.CanElevateRepair }).Count -eq 0
-    $footer = if ($systemRepair -and $repairable) {
-        "Review system repair shows the exact Windows changes and asks for confirmation before applying them. Only the listed Windows repairs are applied. Retry checks makes no changes. Cancel safely returns to the existing installation."
+    $manualRepair = @($preflightConflicts | Where-Object { -not $_.CanRepair -and -not $_.CanElevateRepair }).Count -gt 0
+    $repairable = @($preflightConflicts | Where-Object { $_.CanRepair -or $_.CanElevateRepair }).Count -gt 0
+    $footer = if ($systemRepair) {
+        $remaining = if ($manualRepair) { " After the supported repairs, we will check again and guide you through anything that still needs your attention." } else { "" }
+        "We're ready to help with the supported repairs. Review supported repairs shows the exact changes and asks for confirmation before applying them; only the listed repairs are applied.$remaining You can also choose I'll fix it myself, or Cancel to return safely to the existing installation."
     } elseif ($repairable) {
-        "Repair and continue stops only the stale Illumina backend identified above, then repeats every check before replacing application files. Retry checks makes no changes. Cancel safely returns to the existing installation."
+        $remaining = if ($manualRepair) { " We will check again afterward and leave any other applications under your control." } else { "" }
+        "Repair and continue stops only the verified stale Illumina backend identified above, then repeats every check before replacing application files.$remaining Your existing installation and church content stay safe if you choose I'll fix it myself or Cancel."
     } else {
-        "This conflict needs manual resolution. Close or reconfigure any third-party application named above, or share the diagnostic details with your administrator or Illumina support person, then choose Retry checks. Cancel preserves the existing installation and church content."
+        "This conflict needs your attention before we can continue. Close or reconfigure the application named above, or share these details with your administrator or Illumina support person, then choose I'll fix it myself to check again. Cancel preserves the existing installation and church content."
     }
     $choice = Show-IlluminaRecoveryDialog `
         -Title "Illumina setup is here to help" `
-        -Intro "Before replacing any application files, we found a network conflict that needs your attention." `
+        -Intro "Before replacing any application files, we found a network conflict. Let's resolve it together." `
         -Details $details `
         -Footer $footer `
         -AllowRepair:$repairable `
-        -RepairText $(if ($systemRepair) { "Review system repair" } else { "Repair and continue" })
+        -RepairText $(if ($systemRepair) { "Review supported repairs" } else { "Repair and continue" })
     if ($choice -eq "Repair") {
         if ($systemRepair) {
             $repaired = Invoke-IlluminaConsentedSystemRepair $preflightConflicts $AppExe "$InstallDir\startup-diagnostics.ps1" $InstallDir
             if ($repaired) { Write-InstallLog "INFO" "Windows network repair completed with operator consent; repeating preflight." }
         } else {
-            Invoke-IlluminaSafeRepair $preflightConflicts $AppExe
+            Invoke-IlluminaSafeRepair @($preflightConflicts | Where-Object CanRepair) $AppExe
             if ($HadPreviousInstallation) { $PreviousSessionStopped = $true }
             Write-InstallLog "INFO" "The operator approved stopping the identified stale Illumina backend; repeating preflight."
         }
@@ -1640,15 +1645,17 @@ while (-not $healthy) {
     }
     $conflicts = @(Get-IlluminaPortConflict -IlluminaExePath (Join-Path $root "Illumina.exe") -IncludeIlluminaOwned -IncludeFirewall)
     $systemRepair = @($conflicts | Where-Object CanElevateRepair).Count -gt 0
-    $repairable = @($conflicts | Where-Object { -not $_.CanRepair -and -not $_.CanElevateRepair }).Count -eq 0
-    $details = Format-IlluminaConflict $conflicts "Illumina has not responded yet. No conflicting listener, excluded port range, or firewall problem was detected. Illumina may still be starting, or its backend may have stopped. Retry checks is safe; if startup remains stuck, Repair and retry restarts only Illumina."
+    $manualRepair = @($conflicts | Where-Object { -not $_.CanRepair -and -not $_.CanElevateRepair }).Count -gt 0
+    $repairable = $conflicts.Count -eq 0 -or @($conflicts | Where-Object { $_.CanRepair -or $_.CanElevateRepair }).Count -gt 0
+    $details = Format-IlluminaConflict $conflicts "Illumina has not responded yet. No conflicting listener, excluded port range, or firewall problem was detected. Illumina may still be starting, or its backend may have stopped. I'll fix it myself is safe; if startup remains stuck, Repair and retry restarts only Illumina."
     if ($lastError) { $details = "Last restart attempt: $lastError`r`n`r`n$details" }
-    $footer = if ($systemRepair -and $repairable) {
-        "Review system repair shows the exact Windows changes and asks for confirmation. Windows may request administrator permission. Only the listed Windows repairs are applied. Cancel makes no changes."
+    $footer = if ($systemRepair) {
+        $remaining = if ($manualRepair) { " Afterward, we will check again and help you with anything that still needs attention." } else { "" }
+        "We're ready to help with the supported repairs. Review supported repairs shows the exact changes and asks for confirmation; Windows may request administrator permission. Only the listed repairs are applied.$remaining Cancel makes no changes."
     } elseif ($repairable) {
-        "Repair and retry restarts only Illumina. Your settings and church content stay safe. You can also retry the checks or cancel without changing anything."
+        "Repair and retry restarts only Illumina. Your settings and church content stay safe. You can also choose I'll fix it myself or Cancel without changing anything."
     } else {
-        "This conflict needs manual resolution. Close or reconfigure any third-party application named above, or share the diagnostic details with your administrator or Illumina support person, then choose Retry checks. Cancel makes no changes."
+        "This conflict needs your attention. Close or reconfigure the application named above, or share these details with your administrator or Illumina support person, then choose I'll fix it myself to check again. Cancel makes no changes."
     }
     Write-PortalLog "Displaying Portal recovery. Detected conflicts: $(@($conflicts).Count)."
     $choice = Show-IlluminaRecoveryDialog `
@@ -1657,16 +1664,16 @@ while (-not $healthy) {
         -Details $details `
         -Footer $footer `
         -AllowRepair:$repairable `
-        -RepairText $(if ($systemRepair) { "Review system repair" } else { "Repair and retry" })
+        -RepairText $(if ($systemRepair) { "Review supported repairs" } else { "Repair and retry" })
     if ($choice -eq "Cancel") {
         Write-PortalLog "The operator cancelled Portal recovery; no repair was attempted."
         exit 0
     }
     if ($choice -eq "Retry") {
-        Write-PortalLog "The operator chose Retry checks; waiting up to 12 more seconds."
+        Write-PortalLog "The operator chose I'll fix it myself; waiting up to 12 more seconds."
         $healthy = Wait-PortalWithProgress 12
-        if ($healthy) { Write-PortalLog "The Portal answered after Retry checks." }
-        else { Write-PortalLog "The Portal still did not answer after Retry checks." }
+        if ($healthy) { Write-PortalLog "The Portal answered after I'll fix it myself." }
+        else { Write-PortalLog "The Portal still did not answer after I'll fix it myself." }
         continue
     }
     try {
@@ -1756,24 +1763,28 @@ function Assert-IlluminaPortsClear {
         Write-StartupLog "Startup preflight found a conflict:`r`n$details"
         if ($Silent) { throw "Illumina cannot open a required network port. $details" }
         $systemRepair = @($conflicts | Where-Object CanElevateRepair).Count -gt 0
-        $repairable = @($conflicts | Where-Object { -not $_.CanRepair -and -not $_.CanElevateRepair }).Count -eq 0
-        $footer = if ($systemRepair -and $repairable) {
-            "Review system repair shows the exact Windows changes and asks for confirmation before elevation. Only the listed Windows repairs are applied. Cancel leaves the current installation and church content untouched."
+        $manualRepair = @($conflicts | Where-Object { -not $_.CanRepair -and -not $_.CanElevateRepair }).Count -gt 0
+        $repairable = @($conflicts | Where-Object { $_.CanRepair -or $_.CanElevateRepair }).Count -gt 0
+        $footer = if ($systemRepair) {
+            $remaining = if ($manualRepair) { " Afterward, we will check again and guide you through anything that still needs attention." } else { "" }
+            "We're ready to help with the supported repairs. Review supported repairs shows the exact changes and asks for confirmation before elevation; only the listed repairs are applied.$remaining Cancel leaves the current installation and church content untouched."
+        } elseif ($repairable) {
+            "Repair and retry stops only the verified stale Illumina backend. We will check again afterward and leave every other application under your control. Cancel leaves the current installation and church content untouched."
         } else {
-            "Close or reconfigure the third-party application named above, then choose Retry checks. Cancel leaves the current installation and church content untouched."
+            "This conflict needs your attention. Close or reconfigure the application named above, then choose I'll fix it myself to check again. Cancel leaves the current installation and church content untouched."
         }
         $choice = Show-IlluminaRecoveryDialog `
             -Title "Illumina restart needs attention" `
-            -Intro "We found a network conflict before restarting the backend." `
+            -Intro "We found a network conflict before restarting the backend. Let's resolve it together." `
             -Details $details `
             -Footer $footer `
             -AllowRepair:$repairable `
-            -RepairText $(if ($systemRepair) { "Review system repair" } else { "Repair and retry" })
+            -RepairText $(if ($systemRepair) { "Review supported repairs" } else { "Repair and retry" })
         if ($choice -eq "Repair") {
             if ($systemRepair) {
                 Invoke-IlluminaConsentedSystemRepair $conflicts $app (Join-Path (Split-Path $app) "startup-diagnostics.ps1") (Split-Path $app)
             } else {
-                Invoke-IlluminaSafeRepair $conflicts $app
+                Invoke-IlluminaSafeRepair @($conflicts | Where-Object CanRepair) $app
             }
             continue
         }
