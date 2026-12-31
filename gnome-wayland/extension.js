@@ -35,6 +35,12 @@ const INTERFACE_XML = `
       <arg type="b" direction="in" name="hidden"/>
       <arg type="u" direction="out"/>
     </method>
+    <method name="SetMinimized">
+      <arg type="s" direction="in" name="title"/>
+      <arg type="b" direction="in" name="prefixMatch"/>
+      <arg type="b" direction="in" name="minimized"/>
+      <arg type="u" direction="out"/>
+    </method>
     <method name="WindowExists">
       <arg type="s" direction="in" name="title"/>
       <arg type="b" direction="in" name="prefixMatch"/>
@@ -167,6 +173,30 @@ export default class IlluminaWindowManagerExtension extends Extension {
         } catch (error) {
             this._lastError = `${error.message}\n${error.stack || ''}`;
             logError(error, 'Illumina MoveWindow');
+            return 2;
+        }
+    }
+
+    SetMinimized(title, prefixMatch, minimized) {
+        this._lastError = '';
+        if (!this._validTitle(title)) {
+            this._lastError = `Invalid title: ${title}`;
+            return 2;
+        }
+        try {
+            const window = this._findWindow(title, prefixMatch);
+            if (!window)
+                return 1;
+            if (minimized) {
+                window.minimize();
+            } else {
+                window.unminimize();
+                window.raise();
+            }
+            return 0;
+        } catch (error) {
+            this._lastError = `${error.message}\n${error.stack || ''}`;
+            logError(error, 'Illumina SetMinimized');
             return 2;
         }
     }
